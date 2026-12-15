@@ -13,7 +13,6 @@ import { useToast } from "@/components/feedback";
 import { passwordSchema } from "@/features/auth/schemas";
 import { PasswordRules } from "@/features/auth/AuthLayout";
 import { ROLE_DESCRIPTIONS, ROLE_PERMISSIONS } from "@/lib/permissions";
-import { request } from "@/services/mockApi";
 import type { Role } from "@/types";
 
 const ROLES: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant", "Auditor"];
@@ -31,9 +30,9 @@ export function ProfilePage() {
   const p = useForm({ resolver: zodResolver(profileSchema), defaultValues: { firstName: user.firstName, lastName: user.lastName, title: user.title, department: user.department } });
   const pw = useForm({ resolver: zodResolver(pwSchema), defaultValues: { current: "", next: "", confirm: "" } });
 
-  const saveProfile = p.handleSubmit(async (v) => { await request(() => actions.updateUser(user.id, v)); p.reset(v); toast.success("Profile saved"); });
+  const saveProfile = p.handleSubmit(async (v) => { try { await actions.updateProfile(v); p.reset(v); toast.success("Profile saved"); } catch (error) { toast.error("Could not save profile", error instanceof Error ? error.message : undefined); } });
   const savePw = pw.handleSubmit(async (v) => {
-    const res = await request(() => actions.changePassword(v.current, v.next));
+    const res = await actions.changePassword(v.current, v.next);
     if (!res.ok) { pw.setError("current", { message: res.error }); return; }
     pw.reset(); toast.success("Password updated", "Use your new password next time you sign in.");
   });
@@ -41,7 +40,7 @@ export function ProfilePage() {
   return (
     <div className="space-y-6">
       <PageHeader title="User Profile" description="Your account details and display preferences."
-        actions={<Button variant="secondary" icon={<LogOut className="h-4 w-4" />} onClick={() => { actions.signOut(); toast.success("Signed out"); router.push("/sign-in"); }}>Sign Out</Button>} />
+        actions={<Button variant="secondary" icon={<LogOut className="h-4 w-4" />} onClick={async () => { try { await actions.signOut(); toast.success("Signed out"); router.push("/sign-in"); } catch (error) { toast.error("Could not sign out", error instanceof Error ? error.message : undefined); } }}>Sign Out</Button>} />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="space-y-6">
           <Card>
@@ -94,7 +93,7 @@ export function ProfilePage() {
             <div className="mt-3 flex items-center gap-2"><Badge tone="blue">{role}</Badge>{role !== user.role && <span className="text-[12px] text-ink-500">Previewing role (account role: {user.role})</span>}</div>
             <p className="mt-2 text-[13px] text-ink-500">{ROLE_DESCRIPTIONS[role]}</p>
             <ul className="mt-3 flex flex-wrap gap-1.5">{ROLE_PERMISSIONS[role].map((x) => <li key={x}><Badge>{x}</Badge></li>)}</ul>
-            <div className="mt-4"><label className="label" htmlFor="pr-role"><Shuffle className="inline h-3.5 w-3.5 mr-1" />View as role</label><Select id="pr-role" value={role} onChange={(e) => { actions.setRole(e.target.value as Role); toast.info(`Now viewing as ${e.target.value}`); }}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></div>
+            {!state.live && <div className="mt-4"><label className="label" htmlFor="pr-role"><Shuffle className="inline h-3.5 w-3.5 mr-1" />View as role</label><Select id="pr-role" value={role} onChange={(e) => { actions.setRole(e.target.value as Role); toast.info(`Now viewing as ${e.target.value}`); }}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></div>}
           </Card>
           <Card className="p-5 space-y-5">
             <h2 className="text-[15px] font-semibold">Display preferences</h2>

@@ -6,14 +6,14 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { ArrowLeft, ArrowRight, Eye, EyeOff, MailCheck, PlayCircle, KeyRound, Shield, Briefcase, Calculator, ClipboardList, Search as SearchIcon } from "@/components/icons";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, MailCheck, PlayCircle, Shield, Briefcase, Calculator, ClipboardList, Search as SearchIcon } from "@/components/icons";
 import { AuthSplit, PasswordRules } from "./AuthLayout";
 import { resetSchema, signInSchema, signUpSchema } from "./schemas";
 import { Alert, Button, Checkbox, Field, Input } from "@/components/ui";
 import { useToast } from "@/components/feedback";
 import { useStore } from "@/context/AppStore";
 import { DEMO_EMAIL, DEMO_PASSWORD } from "@/data/seed";
-import { request, LATENCY } from "@/services/mockApi";
+import { accountApi } from "@/services/accountApi";
 import { ROLE_DESCRIPTIONS } from "@/lib/permissions";
 import type { Role } from "@/types";
 
@@ -33,26 +33,27 @@ function PasswordInput({ id, invalid, ...rest }: React.InputHTMLAttributes<HTMLI
 function useRedirectIfSignedIn(target = "/dashboard") {
   const { state } = useStore();
   const router = useRouter();
-  useEffect(() => { if (state.session) router.replace(target); }, [state.session, router, target]);
+  useEffect(() => { if (state.session) router.replace(state.session.orgId ? target : "/onboarding"); }, [state.session, router, target]);
 }
 
 // ---------------- Sign In ----------------
 export function SignInPage() {
-  const { actions } = useStore();
+  const { actions, state } = useStore();
   const router = useRouter();
   const params = useSearchParams();
   const toast = useToast();
   const [error, setError] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
-  const next = params.get("next")?.startsWith("/") ? params.get("next")! : "/dashboard";
+  const requested = params.get("next") ?? "";
+  const next = /^\/(?![\/\\])[^\\\s]*$/.test(requested) ? requested : "/dashboard";
   useRedirectIfSignedIn(next);
   const { register, handleSubmit, formState: { errors, isSubmitting }, setValue, watch } = useForm({
     resolver: zodResolver(signInSchema), defaultValues: { email: "", password: "", remember: true },
   });
   const onSubmit = handleSubmit(async (v) => {
     setError(null);
-    const res = await request(() => actions.signIn(v.email, v.password, v.remember), LATENCY.normal);
-    if (res.ok) { toast.success("Signed in", "Welcome back to AssetLink."); router.replace(next); }
+    const res = await actions.signIn(v.email, v.password, v.remember);
+    if (res.ok) { toast.success("Signed in", "Welcome back to AssetLink."); router.replace(res.onboarding ? "/onboarding" : next); }
     else if (res.error === "verify") router.push("/verify-email");
     else setError(res.error);
   });
@@ -61,7 +62,7 @@ export function SignInPage() {
     <AuthSplit>
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Welcome back to AssetLink</h1>
       <p className="mt-2 text-[14.5px] text-ink-500">Manage your capital assets, simplify financial reporting, and stay audit-ready.</p>
-      {error && <div className="mt-6"><Alert tone="red">{error}</Alert></div>}
+      {(error || state.authUnavailable) && <div className="mt-6"><Alert tone="red">{error ?? "The account service could not be reached. You can still explore the demo."}</Alert></div>}
       <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
         <Field label="Email address" htmlFor="email" error={errors.email?.message}>
           <Input id="email" type="email" autoComplete="email" placeholder="you@organization.gov" invalid={!!errors.email} {...register("email")} />
@@ -77,11 +78,11 @@ export function SignInPage() {
       </form>
       <div className="my-6 flex items-center gap-3 text-[12px] text-ink-400"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>
       <Button variant="secondary" size="lg" className="w-full" icon={<PlayCircle className="h-4 w-4 text-brand-500" />} loading={demoLoading}
-        onClick={async () => { setDemoLoading(true); await request(() => actions.demoSignIn(), LATENCY.fast); toast.success("Welcome to AssetLink", "City of Brookfield — Finance Department."); router.replace(next); }}>
+        onClick={async () => { setDemoLoading(true); try { await actions.demoSignIn(); router.replace(next); } catch (error) { setError(errorText(error)); } finally { setDemoLoading(false); } }}>
         Explore AssetLink
       </Button>
       <div className="mt-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-[13px] text-ink-700">
-        <div className="font-medium text-ink-900">Workspace access</div>
+        <div className="font-medium text-ink-900">Demo workspace access</div>
         <div className="mt-1 tabular">Email: <span className="font-medium">{DEMO_EMAIL}</span> · Password: <span className="font-medium">{DEMO_PASSWORD}</span></div>
         <button type="button" className="mt-1.5 text-[12.5px] font-medium text-brand-600 hover:underline" onClick={() => { setValue("email", DEMO_EMAIL); setValue("password", DEMO_PASSWORD); }}>Use these credentials</button>
         <span aria-hidden className="mx-2 text-ink-300">·</span>
@@ -103,7 +104,7 @@ export function SignUpPage() {
   });
   const onSubmit = handleSubmit(async (v) => {
     setError(null);
-    const res = await request(() => actions.register(v), LATENCY.slow);
+    const res = await actions.register(v);
     if (!res.ok) setError(res.error ?? "Unable to create account.");
     else router.push("/verify-email");
   });
@@ -136,64 +137,76 @@ export function SignUpPage() {
   );
 }
 
-// ---------------- Email Verification ----------------
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : "The request failed. Try again.";
+}
+
+function useEmailToken() {
+  const [token, setToken] = useState<string | null>(null);
+  useEffect(() => {
+    setToken(new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
+  }, []);
+  return token;
+}
+
 export function VerifyEmailPage() {
-  const { state, actions } = useStore();
+  const { actions } = useStore();
   const router = useRouter();
-  const toast = useToast();
-  const [loading, setLoading] = useState(false);
-  const pending = state.users.find((u) => u.id === state.pendingUserId);
-  if (!pending)
-    return (
-      <AuthSplit>
-        <h1 className="text-[24px] font-semibold">No verification pending</h1>
-        <p className="mt-2 text-[14px] text-ink-500">Create an account first, or sign in to an existing workspace.</p>
-        <div className="mt-6 flex gap-2"><Button href="/sign-up">Create Account</Button><Button variant="secondary" href="/sign-in">Sign In</Button></div>
-      </AuthSplit>
-    );
+  const token = useEmailToken();
+  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState("");
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
   return (
     <AuthSplit>
       <div className="grid h-12 w-12 place-items-center rounded-full bg-brand-50 text-brand-500"><MailCheck className="h-6 w-6" /></div>
-      <h1 className="mt-5 text-[24px] font-semibold tracking-[-0.02em]">Verify your email</h1>
-      <p className="mt-2 text-[14.5px] text-ink-500">Confirm <span className="font-medium text-ink-900">{pending.email}</span> to activate your account and continue to workspace setup.</p>
-      <Button size="lg" className="mt-6 w-full" loading={loading} onClick={async () => { setLoading(true); await request(() => actions.verifyEmail(), LATENCY.normal); toast.success("Email verified", "Let’s set up your organization."); router.push("/onboarding"); }}>
-        Verify email address
-      </Button>
-      <Link href="/sign-up" className="mt-4 block w-full text-center text-[13.5px] font-medium text-brand-600 hover:underline">Use a different email</Link>
+      <h1 className="mt-5 text-2xl font-semibold">{token ? "Verify your email" : "Check your inbox"}</h1>
+      <p className="mt-2 text-sm text-ink-500">{token ? "Enter the password you chose at sign-up." : "Open the verification link sent to your email. You can request another link below."}</p>
+      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
+      {sent && <div className="mt-4"><Alert tone="green">If this address has a pending account, a new link was requested.</Alert></div>}
+      <form className="mt-6 space-y-4" onSubmit={async (event) => {
+        event.preventDefault();
+        setError(""); setSent(false); setBusy(true);
+        try {
+          if (token) {
+            await actions.verifyEmail(token, password);
+            router.replace("/onboarding");
+          } else {
+            await accountApi("/auth/verification/resend", { email });
+            setSent(true);
+          }
+        } catch (error) { setError(errorText(error)); } finally { setBusy(false); }
+      }}>
+        {token ? <Field label="Password" htmlFor="verify-password"><PasswordInput id="verify-password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></Field>
+          : <Field label="Email address" htmlFor="verify-email"><Input id="verify-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></Field>}
+        <Button type="submit" loading={busy}>{token ? "Verify email address" : "Resend verification email"}</Button>
+      </form>
+      {token && <a className="mt-4 block text-sm text-brand-600" href="/verify-email">Request a new link</a>}
+      <Link className="mt-4 block text-sm text-brand-600" href="/sign-in">Return to sign in</Link>
     </AuthSplit>
   );
 }
 
-// ---------------- Forgot / Reset Password ----------------
 export function ForgotPasswordPage() {
-  const { actions } = useStore();
-  const router = useRouter();
-  const [sent, setSent] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<{ email: string }>({ resolver: zodResolver(z.object({ email: z.string().email("Enter a valid email address") })) });
-  const onSubmit = handleSubmit(async (v) => {
-    await request(() => null, LATENCY.normal);
-    setSent(v.email);
+  const onSubmit = handleSubmit(async ({ email }) => {
+    setError("");
+    try { await accountApi("/auth/forgot-password", { email }); setSent(true); }
+    catch (error) { setError(errorText(error)); }
   });
   return (
     <AuthSplit>
-      <Link href="/sign-in" className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-ink-500 hover:text-ink-900"><ArrowLeft className="h-4 w-4" /> Back to sign in</Link>
-      {!sent ? (
-        <>
-          <h1 className="mt-6 text-[24px] font-semibold tracking-[-0.02em]">Reset your password</h1>
-          <p className="mt-2 text-[14.5px] text-ink-500">Enter the email address associated with your account.</p>
-          <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
-            <Field label="Email address" htmlFor="email" error={errors.email?.message}><Input id="email" type="email" autoComplete="email" invalid={!!errors.email} {...register("email")} /></Field>
-            <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>Request reset link</Button>
-          </form>
-        </>
-      ) : (
-        <>
-          <div className="mt-6 grid h-12 w-12 place-items-center rounded-full bg-brand-50 text-brand-500"><KeyRound className="h-6 w-6" /></div>
-          <h1 className="mt-5 text-[24px] font-semibold tracking-[-0.02em]">Check your account</h1>
-          <p className="mt-2 text-[14.5px] text-ink-500">{actions.accountExists(sent) ? <>We found an account for <span className="font-medium text-ink-900">{sent}</span>. Continue to choose a new password.</> : <>We couldn’t find an account for <span className="font-medium text-ink-900">{sent}</span>. Check the address or create an account.</>}</p>
-          {actions.accountExists(sent) && <Button size="lg" className="mt-6 w-full" icon={<ArrowRight className="h-4 w-4" />} onClick={() => router.push(`/reset-password?email=${encodeURIComponent(sent)}`)}>Continue to reset password</Button>}
-          <Button variant="secondary" size="lg" className="mt-3 w-full" onClick={() => setSent(null)}>Try a different email</Button>
-        </>
+      <Link href="/sign-in" className="inline-flex items-center gap-1.5 text-sm text-ink-500"><ArrowLeft className="h-4 w-4" /> Back to sign in</Link>
+      <h1 className="mt-6 text-2xl font-semibold">{sent ? "Check your inbox" : "Reset your password"}</h1>
+      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
+      {sent ? <p className="mt-3 text-sm text-ink-500">If the address belongs to a verified account, check for a password reset link.</p> : (
+        <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
+          <Field label="Email address" htmlFor="email" error={errors.email?.message}><Input id="email" type="email" autoComplete="email" {...register("email")} /></Field>
+          <Button type="submit" size="lg" loading={isSubmitting}>Request reset link</Button>
+        </form>
       )}
     </AuthSplit>
   );
@@ -202,38 +215,67 @@ export function ForgotPasswordPage() {
 export function ResetPasswordPage() {
   const { actions } = useStore();
   const router = useRouter();
-  const params = useSearchParams();
   const toast = useToast();
-  const email = params.get("email") ?? "";
-  const valid = email && actions.accountExists(email);
+  const token = useEmailToken();
+  const [error, setError] = useState("");
   const { register, handleSubmit, watch, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(resetSchema) });
-  const onSubmit = handleSubmit(async (v) => {
-    await request(() => actions.resetPassword(email, v.password), LATENCY.normal);
-    toast.success("Password updated", "Sign in with your new password.");
-    router.push("/sign-in");
+  const onSubmit = handleSubmit(async ({ password }) => {
+    setError("");
+    try {
+      if (!token) return;
+      await actions.resetPassword(token, password);
+      toast.success("Password updated", "Sign in with your new password.");
+      router.replace("/sign-in");
+    } catch (error) { setError(errorText(error)); }
   });
   return (
     <AuthSplit>
-      <h1 className="text-[24px] font-semibold tracking-[-0.02em]">Choose a new password</h1>
-      {!valid ? (
-        <>
-          <div className="mt-5"><Alert tone="amber" title="This reset link is invalid or has expired">Request a new link to continue.</Alert></div>
-          <Button className="mt-6" href="/forgot-password">Request a new link</Button>
-        </>
-      ) : (
-        <>
-          <p className="mt-2 text-[14.5px] text-ink-500">For <span className="font-medium text-ink-900">{email}</span></p>
-          <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
-            <Field label="New password" htmlFor="password" error={errors.password?.message}>
-              <PasswordInput id="password" autoComplete="new-password" invalid={!!errors.password} {...register("password")} />
-              <PasswordRules value={watch("password") ?? ""} />
-            </Field>
-            <Field label="Confirm new password" htmlFor="confirm" error={errors.confirm?.message}><PasswordInput id="confirm" autoComplete="new-password" invalid={!!errors.confirm} {...register("confirm")} /></Field>
-            <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>Update password</Button>
-          </form>
-          <p className="mt-6 text-center text-[13.5px]"><Link href="/sign-in" className="font-medium text-brand-600 hover:underline">Return to sign in</Link></p>
-        </>
-      )}
+      <h1 className="text-2xl font-semibold">Choose a new password</h1>
+      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
+      {token ? (
+        <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
+          <Field label="New password" htmlFor="password" error={errors.password?.message}>
+            <PasswordInput id="password" autoComplete="new-password" {...register("password")} />
+            <PasswordRules value={watch("password") ?? ""} />
+          </Field>
+          <Field label="Confirm new password" htmlFor="confirm" error={errors.confirm?.message}><PasswordInput id="confirm" autoComplete="new-password" {...register("confirm")} /></Field>
+          <Button type="submit" size="lg" loading={isSubmitting}>Update password</Button>
+        </form>
+      ) : null}
+      <Link className="mt-5 block text-sm text-brand-600" href="/forgot-password">Request a new link</Link>
+    </AuthSplit>
+  );
+}
+
+export function AcceptInvitationPage() {
+  const { state, actions } = useStore();
+  const router = useRouter();
+  const token = useEmailToken();
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <AuthSplit>
+      <h1 className="text-2xl font-semibold">Accept your workspace invitation</h1>
+      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
+      {token ? <form className="mt-6 space-y-4" onSubmit={async (event) => {
+        event.preventDefault();
+        setError(""); setBusy(true);
+        try { await actions.acceptInvitation(token, password); router.replace("/dashboard"); }
+        catch (error) { setError(errorText(error)); } finally { setBusy(false); }
+      }}>
+        {!state.live && <>
+          <Field label="Create a password" htmlFor="invite-password"><PasswordInput id="invite-password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></Field>
+          <PasswordRules value={password} />
+          <p className="text-sm text-ink-500">Already have an account? Sign in with the invited address, then reopen the email link.</p>
+          <Link href="/sign-in" className="text-sm text-brand-600">Sign in</Link>
+        </>}
+        <Button type="submit" loading={busy}>Accept invitation</Button>
+        {state.live && <Button type="button" variant="secondary" disabled={busy} onClick={async () => {
+          try { await actions.signOut(); router.replace("/sign-in"); }
+          catch (error) { setError(errorText(error)); }
+        }}>Sign in as a different user</Button>}
+      </form> : <p className="mt-4 text-sm text-ink-500">Open the invitation link from your email.</p>}
     </AuthSplit>
   );
 }
@@ -250,14 +292,16 @@ export function DemoAccessPage() {
   const { actions } = useStore();
   const router = useRouter();
   const [loading, setLoading] = useState<Role | null>(null);
+  const [error, setError] = useState('');
   return (
     <AuthSplit wide>
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Choose how to sign in</h1>
       <p className="mt-2 text-[14.5px] text-ink-500">Open the City of Brookfield — Finance Department workspace with the permissions of a specific role. You can change this later from the account menu.</p>
+      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
       <ul className="mt-7 space-y-2.5">
         {DEMO_ROLES.map(({ role, icon: Icon }) => (
           <li key={role}>
-            <button disabled={!!loading} onClick={async () => { setLoading(role); await request(() => actions.demoSignIn(role), LATENCY.fast); router.replace("/dashboard"); }}
+            <button disabled={!!loading} onClick={async () => { setLoading(role); try { await actions.demoSignIn(role); router.replace("/dashboard"); } catch (error) { setError(errorText(error)); } finally { setLoading(null); } }}
               className="group flex w-full items-center gap-4 rounded-xl border border-line bg-surface px-4 py-3.5 text-left transition-colors hover:border-brand-300 hover:bg-brand-50/40 disabled:opacity-60">
               <span className="grid h-10 w-10 place-items-center rounded-lg bg-brand-50 text-brand-600"><Icon className="h-5 w-5" /></span>
               <span className="min-w-0 flex-1">

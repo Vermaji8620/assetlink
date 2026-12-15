@@ -8,7 +8,6 @@ import { AssetSkyline, BlueprintGrid } from "@/components/brand/AssetSkyline";
 import { Alert, Button, Checkbox, Field, Input, Select } from "@/components/ui";
 import { useToast } from "@/components/feedback";
 import { useStore } from "@/context/AppStore";
-import { request, LATENCY } from "@/services/mockApi";
 import type { AssetCategory, DepreciationMethod, Framework, OrgType } from "@/types";
 import { cn } from "@/utils/format";
 
@@ -38,9 +37,11 @@ export function OnboardingPage() {
     departments: ["Public Works", "Administration", "Transportation", "Parks and Recreation", "Emergency Services", "Water Utilities"],
     newDept: "",
     method: "Straight-Line" as DepreciationMethod,
-    importSample: true,
   });
-  useEffect(() => { if (!state.pendingUserId && !state.session) router.replace("/sign-up"); }, [state.pendingUserId, state.session, router]);
+  useEffect(() => {
+    if (!state.session) router.replace("/sign-in");
+    else if (state.session.orgId) router.replace("/dashboard");
+  }, [state.session, router]);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const validate = () => {
@@ -58,22 +59,41 @@ export function OnboardingPage() {
     return Object.keys(e).length === 0;
   };
 
-  const finish = async () => {
-    setSaving(true);
-    await request(() => null, LATENCY.slow);
-    setStep(3);
-    setSaving(false);
-  };
+  const finish = () => setStep(3);
   const enter = async () => {
     setSaving(true);
-    await request(() => actions.completeOnboarding({
-      name: f.name.trim(), type: f.type, city: f.city, state: f.state, country: f.country, framework: f.framework,
-      fiscalYearStartMonth: f.fyStart, capitalizationThreshold: f.threshold, categories: f.categories, departments: f.departments,
-      defaultMethod: f.method, importSample: f.importSample,
-    }), LATENCY.normal);
-    toast.success("Workspace ready", `${f.name} is set up.`);
-    router.replace("/dashboard");
+    setErrors({});
+    try {
+      await actions.completeOnboarding({
+        name: f.name.trim(), type: f.type, city: f.city, state: f.state, country: f.country, framework: f.framework,
+        fiscalYearStartMonth: f.fyStart, capitalizationThreshold: f.threshold, categories: f.categories, departments: f.departments,
+        defaultMethod: f.method,
+      });
+      toast.success("Workspace ready", f.name + " is set up.");
+      router.replace("/dashboard");
+    } catch (error) {
+      setErrors({ submit: error instanceof Error ? error.message : "Could not create the workspace." });
+    } finally {
+      setSaving(false);
+    }
   };
+  if (!state.session || state.session.orgId) return null;
+  if (!state.pendingUserId) return (
+    <main className="mx-auto max-w-lg p-8">
+      <h1 className="text-2xl font-semibold">Choose a workspace</h1>
+      {state.session && state.users.find((user) => user.id === state.session?.userId)?.orgIds.map((id) => (
+        <Button key={id} className="mt-4" onClick={async () => {
+          try { await actions.switchOrg(id); router.replace("/dashboard"); }
+          catch (error) { toast.error("Could not open workspace", error instanceof Error ? error.message : undefined); }
+        }}>{state.orgs[id]?.org.name ?? "Open workspace"}</Button>
+      ))}
+      <p className="my-4 text-ink-500">To join a workspace, open your email invitation or contact your administrator.</p>
+      <Button onClick={async () => {
+        try { await actions.signOut(); router.replace("/sign-in"); }
+        catch (error) { toast.error("Could not sign out", error instanceof Error ? error.message : undefined); }
+      }}>Sign out</Button>
+    </main>
+  );
   const fyEndMonth = MONTHS[(f.fyStart + 10) % 12];
 
   return (
@@ -81,9 +101,10 @@ export function OnboardingPage() {
       <BlueprintGrid />
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0"><AssetSkyline className="w-full h-auto opacity-90" /></div>
       <div className="relative mx-auto max-w-3xl px-6 pt-8 pb-56">
+        {errors.submit && <div className="mb-4"><Alert tone="red">{errors.submit}</Alert></div>}
         <div className="flex items-center justify-between">
           <Logo />
-          <Button variant="ghost" size="sm" onClick={() => { actions.demoSignIn(); router.replace("/dashboard"); }}>Skip — open City of Brookfield workspace</Button>
+
         </div>
         <ol className="mt-10 flex items-center gap-2" aria-label="Onboarding progress">
           {STEPS.map((s, i) => (
@@ -167,7 +188,6 @@ export function OnboardingPage() {
                 <Field label="Default depreciation method" htmlFor="m"><Select id="m" value={f.method} onChange={(e) => set("method", e.target.value as DepreciationMethod)}><option>Straight-Line</option><option>Declining Balance</option><option>Units of Production</option></Select></Field>
               </div>
               <div className="mt-6 rounded-xl border border-line p-4">
-                <Checkbox label="Preload a starter register" description="Start with ~60 assets, grants and infrastructure records so every module is populated on day one." checked={f.importSample} onChange={(v) => set("importSample", v)} />
               </div>
             </>
           )}
@@ -179,7 +199,7 @@ export function OnboardingPage() {
               <div className="mx-auto mt-6 max-w-sm text-left space-y-2 text-[13.5px] text-ink-700">
                 <div className="flex gap-2"><Check className="h-4 w-4 text-success-600 mt-0.5" /> {f.categories.length} asset categories · {f.departments.length} departments</div>
                 <div className="flex gap-2"><Check className="h-4 w-4 text-success-600 mt-0.5" /> Default method: {f.method}</div>
-                <div className="flex gap-2"><Check className="h-4 w-4 text-success-600 mt-0.5" /> {f.importSample ? "Starter register loaded" : "Empty register — ready for your first asset"}</div>
+                <div className="flex gap-2"><Check className="h-4 w-4 text-success-600 mt-0.5" /> Empty asset register</div>
               </div>
               <Button size="lg" className="mt-8" loading={saving} onClick={enter}>Go to dashboard</Button>
             </div>
