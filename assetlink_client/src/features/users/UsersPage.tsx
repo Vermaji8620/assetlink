@@ -54,9 +54,10 @@ function Users_() {
     if (modal?.mode === "invite") {
       const res = await request(() => actions.inviteUser(v));
       if (!res.ok) return setFormErr(res.error ?? "Unable to invite user.");
-      toast.success("Invitation created", `${v.firstName} ${v.lastName} was invited as ${v.role}.`);
+      if (res.emailDelivered === false) toast.warning("Invitation saved", "Email delivery failed. Use Resend invitation to try again.");
+      else toast.success("Invitation created", `${v.firstName} ${v.lastName} was invited as ${v.role}.`);
     } else if (modal?.user) {
-      await request(() => actions.updateUser(modal.user!.id, v));
+      try { await actions.updateUser(modal.user.id, v); } catch (error) { return setFormErr(error instanceof Error ? error.message : "Unable to update member."); }
       toast.success("User updated", `${v.firstName} ${v.lastName}`);
     }
     setModal(null);
@@ -68,7 +69,7 @@ function Users_() {
     { accessorKey: "role", header: "Role", cell: (c) => (
       <div onClick={(e) => e.stopPropagation()}>
         <Select aria-label={`Change role for ${c.row.original.firstName} ${c.row.original.lastName}`} className="h-8 text-[13px] min-w-[200px]" value={c.row.original.role}
-          onChange={(e) => { actions.updateUser(c.row.original.id, { role: e.target.value as Role }); toast.success("Role updated", `${c.row.original.firstName} ${c.row.original.lastName} is now ${e.target.value}.`); }}>
+          onChange={async (e) => { const role = e.target.value as Role; try { await actions.updateUser(c.row.original.id, { role }); toast.success("Role updated", `${c.row.original.firstName} ${c.row.original.lastName} is now ${e.target.value}.`); } catch (error) { toast.error("Could not update role", error instanceof Error ? error.message : undefined); } }}>
           {ROLES.map((r) => <option key={r}>{r}</option>)}
         </Select>
       </div>
@@ -84,7 +85,9 @@ function Users_() {
             {(close) => (
               <>
                 <MenuItem icon={<Pencil className="h-4 w-4" />} onClick={() => { close(); open("edit", u); }}>Edit user</MenuItem>
-                {u.status === "Invited" && <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={() => { close(); actions.updateUser(u.id, { status: "Active", lastActive: new Date().toISOString() }); toast.success("Invitation marked as accepted"); }}>Mark as accepted</MenuItem>}
+                {u.status === "Invited" && (state.live
+                  ? <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => { close(); try { await actions.resendInvitation(u.id); toast.success("Invitation resent"); } catch (error) { toast.error("Could not resend invitation", error instanceof Error ? error.message : undefined); } }}>Resend invitation</MenuItem>
+                  : <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => { close(); await actions.updateUser(u.id, { status: "Active", lastActive: new Date().toISOString() }); toast.success("Invitation marked as accepted"); }}>Mark as accepted</MenuItem>)}
                 {u.id !== me.id && u.status !== "Invited" && <MenuItem danger={u.status === "Active"} icon={u.status === "Active" ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />} onClick={() => { close(); setToggle(u); }}>{u.status === "Active" ? "Deactivate" : "Activate"}</MenuItem>}
               </>
             )}
@@ -107,7 +110,7 @@ function Users_() {
           empty={<EmptyState icon={<Users className="h-5 w-5" />} title="No users found" body="Adjust your search or invite a teammate." />} />
       </Card>
 
-      <Card>
+      {!state.live && <Card>
         <CardHeader title="Role previews" description="Preview AssetLink as each role to verify navigation and permissions before assigning access." />
         <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-5">
           {ROLES.map((r) => (
@@ -120,14 +123,14 @@ function Users_() {
             </div>
           ))}
         </div>
-      </Card>
+      </Card>}
 
       <Modal open={!!modal} onClose={() => setModal(null)} title={modal?.mode === "invite" ? "Invite User" : "Edit User"} description={modal?.mode === "invite" ? "They’ll appear as Invited until they accept." : undefined}
         footer={<><Button variant="secondary" onClick={() => setModal(null)}>Cancel</Button><Button loading={isSubmitting} onClick={submit}>{modal?.mode === "invite" ? "Send invitation" : "Save changes"}</Button></>}>
         <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit} noValidate>
           {formErr && <div className="sm:col-span-2"><Alert tone="red">{formErr}</Alert></div>}
-          <Field label="First name" htmlFor="u-first" error={errors.firstName?.message} required><Input id="u-first" invalid={!!errors.firstName} {...register("firstName")} /></Field>
-          <Field label="Last name" htmlFor="u-last" error={errors.lastName?.message} required><Input id="u-last" invalid={!!errors.lastName} {...register("lastName")} /></Field>
+          <Field label="First name" htmlFor="u-first" error={errors.firstName?.message} required><Input id="u-first" readOnly={state.live && modal?.mode === "edit"} invalid={!!errors.firstName} {...register("firstName")} /></Field>
+          <Field label="Last name" htmlFor="u-last" error={errors.lastName?.message} required><Input id="u-last" readOnly={state.live && modal?.mode === "edit"} invalid={!!errors.lastName} {...register("lastName")} /></Field>
           <Field label="Email" htmlFor="u-email" error={errors.email?.message} required className="sm:col-span-2"><Input id="u-email" type="email" readOnly={modal?.mode === "edit"} invalid={!!errors.email} {...register("email")} /></Field>
           <Field label="Role" htmlFor="u-role" required><Select id="u-role" {...register("role")}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
           <Field label="Department" htmlFor="u-dept" error={errors.department?.message} required><Input id="u-dept" list="u-depts" invalid={!!errors.department} {...register("department")} /><datalist id="u-depts">{["Finance", ...org.departments].map((d) => <option key={d} value={d} />)}</datalist></Field>
@@ -136,8 +139,8 @@ function Users_() {
       </Modal>
       <ConfirmDialog open={!!toggle} onClose={() => setToggle(null)} tone={toggle?.status === "Active" ? "danger" : "primary"}
         title={toggle?.status === "Active" ? "Deactivate user?" : "Activate user?"} confirmLabel={toggle?.status === "Active" ? "Deactivate" : "Activate"}
-        body={toggle?.status === "Active" ? <>{toggle?.firstName} {toggle?.lastName} will no longer be able to sign in. Their activity history is preserved.</> : <>{toggle?.firstName} {toggle?.lastName} will regain access.</>}
-        onConfirm={() => { actions.updateUser(toggle!.id, { status: toggle!.status === "Active" ? "Deactivated" : "Active" }); toast.success(toggle!.status === "Active" ? "User deactivated" : "User activated"); setToggle(null); }} />
+        body={toggle?.status === "Active" ? <>{toggle?.firstName} {toggle?.lastName} will lose access to this workspace.</> : <>{toggle?.firstName} {toggle?.lastName} will regain access.</>}
+        onConfirm={async () => { if (!toggle) return; try { await actions.updateUser(toggle.id, { status: toggle.status === "Active" ? "Deactivated" : "Active" }); toast.success(toggle.status === "Active" ? "User deactivated" : "User activated"); setToggle(null); } catch (error) { toast.error("Could not update member", error instanceof Error ? error.message : undefined); } }} />
     </div>
   );
 }

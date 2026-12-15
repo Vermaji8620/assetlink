@@ -9,19 +9,19 @@ import { buildGovData, buildNpData, DEMO_EMAIL, DEMO_PASSWORD, emptyOrgData, GOV
 import { accumulatedAt, depreciableBase, grossCost, isDepreciable, monthsInService, onBooks, postedAccumulated, toCalc } from "@/lib/depreciation";
 import { availableFiscalYears, fyOf, latestPosted } from "@/lib/analytics";
 import { can as roleCan, type Permission } from "@/lib/permissions";
+import { AccountApiError, accountApi, type AccountWorkspace } from "@/services/accountApi";
 import { addMonthsEnd, fmtUSD, monthLabel, nowISO, parseDate, todayISO } from "@/utils/format";
 
 const STORAGE_KEY = "assetlink:v1";
 const TAB_KEY = "assetlink:tab";
-const VERSION = 4;
-
-interface Account { email: string; password: string; userId: string; verified: boolean }
+const VERSION = 5;
 
 export interface AppState {
   version: number;
   orgs: Record<string, OrgData>;
   users: User[];
-  accounts: Account[];
+  live?: boolean;
+  authUnavailable?: boolean;
   session: Session | null;
   fiscalYear: Record<string, number>;
   notificationPrefs: NotificationPrefs;
@@ -35,10 +35,6 @@ function initialState(): AppState {
     version: VERSION,
     orgs: { [GOV_ID]: buildGovData(), [NP_ID]: buildNpData() },
     users: seedUsers.map((u) => ({ ...u })),
-    accounts: [
-      { email: DEMO_EMAIL, password: DEMO_PASSWORD, userId: "usr-sarah", verified: true },
-      ...seedUsers.filter((u) => u.id !== "usr-sarah" && u.status === "Active").map((u) => ({ email: u.email, password: DEMO_PASSWORD, userId: u.id, verified: true })),
-    ],
     session: null,
     fiscalYear: {},
     notificationPrefs: { depreciation: true, compliance: true, grants: true, reports: true, email: false },
@@ -50,10 +46,20 @@ function loadState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return initialState();
-    const s = JSON.parse(raw) as AppState;
-    if (s.version !== VERSION) return initialState();
-    if (s.session && !s.session.remember && !sessionStorage.getItem(TAB_KEY)) s.session = null;
-    return s;
+    const previous = JSON.parse(raw) as AppState;
+    if (previous.version !== VERSION && previous.version !== 4) return initialState();
+    const demo = initialState();
+    const orgs = { [GOV_ID]: previous.orgs[GOV_ID] ?? demo.orgs[GOV_ID], [NP_ID]: previous.orgs[NP_ID] ?? demo.orgs[NP_ID] };
+    const users = previous.users.filter((user) => user.orgIds.some((id) => id === GOV_ID || id === NP_ID));
+    const session = previous.session;
+    const validSession = session
+      && (session.orgId === GOV_ID || session.orgId === NP_ID)
+      && users.some((user) => user.id === session.userId && user.orgIds.includes(session.orgId))
+      && (session.remember || !!sessionStorage.getItem(TAB_KEY));
+    return {
+      ...demo, orgs, users, session: validSession ? session : null,
+      fiscalYear: previous.fiscalYear, notificationPrefs: previous.notificationPrefs, sidebarCollapsed: previous.sidebarCollapsed,
+    };
   } catch {
     return initialState();
   }
@@ -127,7 +133,7 @@ function createActions(set: SetState, get: () => AppState) {
   };
   const mutateOrg = (fn: (d: OrgData, s: AppState) => OrgData) =>
     set((s) => {
-      if (!s.session) return s;
+      if (!s.session || s.live) return s;
       const d = s.orgs[s.session.orgId];
       return { ...s, orgs: { ...s.orgs, [s.session.orgId]: fn(d, s) } };
     });
@@ -147,102 +153,65 @@ function createActions(set: SetState, get: () => AppState) {
   };
   const setAsset = (d: OrgData, id: string, fn: (a: Asset) => Asset): OrgData => ({ ...d, assets: d.assets.map((a) => (a.id === id ? fn(a) : a)) });
 
+  const message = (error: unknown) => error instanceof Error ? error.message : "The request failed.";
+  async function loadAccount(path: string, input: object, method?: string, orgId?: string) {
+    const snapshot = await accountApi<AccountWorkspace>(path, input, method, orgId);
+    set((state) => applyAccount(state, snapshot));
+    return snapshot;
+  }
+
   return {
-    // ---------------- Authentication ----------------
-    signIn(email: string, password: string, remember: boolean): { ok: true } | { ok: false; error: string } {
-      const s = get();
-      const acc = s.accounts.find((a) => a.email.toLowerCase() === email.trim().toLowerCase());
-      if (!acc || acc.password !== password) return { ok: false, error: "The email or password you entered is incorrect." };
-      const user = s.users.find((u) => u.id === acc.userId)!;
-      if (user.status === "Deactivated") return { ok: false, error: "This account has been deactivated. Contact your organization administrator." };
-      if (!acc.verified) {
-        set((st) => ({ ...st, pendingUserId: user.id }));
-        return { ok: false, error: "verify" };
+    async signIn(email: string, password: string, remember: boolean) {
+      try {
+        if (email.trim().toLowerCase() === DEMO_EMAIL && password === DEMO_PASSWORD) {
+          await this.demoSignIn();
+          return { ok: true as const, onboarding: false };
+        }
+        const result = await loadAccount("/auth/sign-in", { email, password, remember });
+        return { ok: true as const, onboarding: !result.session.orgId };
+      } catch (error) {
+        if (error instanceof AccountApiError && error.code === "EMAIL_UNVERIFIED") return { ok: false as const, error: "verify" };
+        return { ok: false as const, error: message(error) };
       }
-      const orgId = user.orgIds[0];
-      sessionStorage.setItem(TAB_KEY, "1");
-      set((st) => {
-        const next: AppState = { ...st, session: { userId: user.id, orgId, role: user.role, remember, signedInAt: nowISO() } };
-        return next;
-      });
-      mutateOrg((d) => audit(d, { action: "Signed In", recordType: "Session", recordId: user.id, description: `${user.firstName} ${user.lastName} signed in` }));
-      return { ok: true };
     },
-    demoSignIn(role?: Role) {
+    async demoSignIn(role?: Role) {
+      if (get().live) await accountApi("/auth/sign-out", {});
       sessionStorage.setItem(TAB_KEY, "1");
-      set((s) => ({ ...s, session: { userId: "usr-sarah", orgId: GOV_ID, role: role ?? "Finance Director", remember: true, signedInAt: nowISO() } }));
+      set(() => ({ ...loadState(), authUnavailable: false, session: { userId: "usr-sarah", orgId: GOV_ID, role: role ?? "Finance Director", remember: true, signedInAt: nowISO() } }));
     },
-    signOut() {
+    async signOut() {
+      if (get().live) await accountApi("/auth/sign-out", {});
       sessionStorage.removeItem(TAB_KEY);
-      set((s) => ({ ...s, session: null }));
+      set(() => ({ ...loadState(), session: null }));
     },
-    register(input: { firstName: string; lastName: string; email: string; orgName: string; password: string }): { ok: boolean; error?: string } {
-      const s = get();
-      if (s.accounts.some((a) => a.email.toLowerCase() === input.email.toLowerCase())) return { ok: false, error: "An account with this email already exists." };
-      const id = `usr-${Date.now()}`;
-      const user: User = {
-        id, firstName: input.firstName, lastName: input.lastName, email: input.email, role: "Organization Administrator",
-        department: "Finance", title: "Organization Administrator", status: "Active", lastActive: nowISO(), orgIds: [],
-      };
-      set((st) => ({
-        ...st,
-        users: [...st.users, user],
-        accounts: [...st.accounts, { email: input.email, password: input.password, userId: id, verified: false }],
-        pendingUserId: id,
-        pendingOrgName: input.orgName,
-      }));
-      return { ok: true };
+    async register(input: { firstName: string; lastName: string; email: string; orgName: string; password: string; terms: boolean }) {
+      try { await accountApi("/auth/register", input); return { ok: true }; }
+      catch (error) { return { ok: false, error: message(error) }; }
     },
-    verifyEmail() {
-      set((s) => ({ ...s, accounts: s.accounts.map((a) => (a.userId === s.pendingUserId ? { ...a, verified: true } : a)) }));
+    async verifyEmail(token: string, password: string) {
+      return loadAccount("/auth/verify-email", { token, password });
     },
-    accountExists(email: string) {
-      return get().accounts.some((a) => a.email.toLowerCase() === email.trim().toLowerCase());
+    async acceptInvitation(token: string, password?: string) {
+      return loadAccount("/auth/accept-invitation", { token, password });
     },
-    resetPassword(email: string, password: string) {
-      set((s) => ({ ...s, accounts: s.accounts.map((a) => (a.email.toLowerCase() === email.toLowerCase() ? { ...a, password } : a)) }));
+    async resetPassword(token: string, password: string) {
+      await accountApi("/auth/reset-password", { token, password });
+      sessionStorage.removeItem(TAB_KEY);
+      set(() => ({ ...loadState(), session: null }));
     },
-    completeOnboarding(cfg: {
+    async completeOnboarding(cfg: {
       name: string; type: Organization["type"]; city: string; state: string; country: string; framework: Organization["framework"];
       fiscalYearStartMonth: number; capitalizationThreshold: number; categories: Organization["categories"]; departments: string[];
-      defaultMethod: Organization["defaultMethod"]; importSample: boolean;
+      defaultMethod: Organization["defaultMethod"];
     }) {
-      const s = get();
-      const userId = s.pendingUserId;
-      if (!userId) return;
-      const orgId = `org-${Date.now()}`;
-      const org: Organization = {
-        id: orgId, name: cfg.name, shortName: cfg.name.split(" ").slice(-1)[0], department: "Finance Department", type: cfg.type,
-        framework: cfg.framework, city: cfg.city, state: cfg.state, country: cfg.country, address: `${cfg.city}, ${cfg.state}`,
-        phone: "", email: "", currency: "USD", fiscalYearStartMonth: cfg.fiscalYearStartMonth, capitalizationThreshold: cfg.capitalizationThreshold,
-        defaultMethod: cfg.defaultMethod, categories: cfg.categories, departments: cfg.departments,
-        logoInitials: cfg.name.split(/\s+/).filter((w) => /^[A-Z]/.test(w)).slice(0, 2).map((w) => w[0]).join("") || "AL",
-      };
-      let data = emptyOrgData(org);
-      if (cfg.importSample) {
-        const sample = buildGovData();
-        const depts = Array.from(new Set([...cfg.departments, ...sample.org.departments]));
-        org.departments = depts;
-        org.categories = Array.from(new Set([...cfg.categories, ...sample.org.categories]));
-        data = { ...sample, org, audit: [], notifications: sample.notifications.slice(0, 2), reports: [] };
-      }
-      sessionStorage.setItem(TAB_KEY, "1");
-      set((st) => ({
-        ...st,
-        orgs: { ...st.orgs, [orgId]: data },
-        users: st.users.map((u) => (u.id === userId ? { ...u, orgIds: [orgId, ...u.orgIds] } : u)),
-        session: { userId, orgId, role: "Organization Administrator", remember: true, signedInAt: nowISO() },
-        pendingUserId: undefined,
-      }));
-      mutateOrg((d) => audit(d, { action: "Created", recordType: "Settings", recordId: orgId, description: `Created workspace for ${cfg.name}` }));
+      await loadAccount("/onboarding/complete", cfg);
     },
-
-    // ---------------- Workspace ----------------
-    switchOrg(orgId: string) {
+    async switchOrg(orgId: string) {
+      if (get().live) { await loadAccount("/auth/switch-organization", { orgId }); return; }
       set((s) => (s.session ? { ...s, session: { ...s.session, orgId } } : s));
     },
     setRole(role: Role) {
-      set((s) => (s.session ? { ...s, session: { ...s.session, role } } : s));
+      set((s) => (s.session && !s.live ? { ...s, session: { ...s.session, role } } : s));
     },
     setFiscalYear(fy: number) {
       set((s) => (s.session ? { ...s, fiscalYear: { ...s.fiscalYear, [s.session.orgId]: fy } } : s));
@@ -505,26 +474,48 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Users ----------------
-    inviteUser(input: { firstName: string; lastName: string; email: string; role: Role; department: string; title: string }) {
+    async inviteUser(input: { firstName: string; lastName: string; email: string; role: Role; department: string; title: string }) {
       const s = get();
+      if (s.live) {
+        try {
+          const snapshot = await accountApi<AccountWorkspace & { emailDelivered: boolean }>("/invitations", input, "POST", s.session?.orgId);
+          if (get().session?.orgId === s.session?.orgId) set((state) => applyAccount(state, snapshot));
+          return { ok: true, emailDelivered: snapshot.emailDelivered };
+        } catch (error) { return { ok: false, error: message(error) }; }
+      }
       if (s.users.some((u) => u.email.toLowerCase() === input.email.toLowerCase())) return { ok: false, error: "A user with this email already exists." };
       const id = `usr-${Date.now()}`;
       set((st) => ({ ...st, users: [...st.users, { ...input, id, status: "Invited", lastActive: nowISO(), orgIds: [st.session!.orgId] }] }));
-      mutateOrg((d) => audit(d, { action: "Invited", recordType: "User", recordId: id, description: `Invited ${input.firstName} ${input.lastName} as ${input.role}`, changes: [{ field: "Role", from: "—", to: input.role }] }));
+      mutateOrg((d) => audit(d, { action: "Invited", recordType: "User", recordId: id, description: `Invited ${input.firstName} ${input.lastName}` }));
       return { ok: true };
     },
-    updateUser(id: string, patch: Partial<User>) {
-      const prev = get().users.find((u) => u.id === id)!;
+    async resendInvitation(id: string) {
+      await accountApi("/invitations/" + encodeURIComponent(id) + "/resend", {}, "POST", get().session?.orgId);
+    },
+    async updateUser(id: string, patch: Partial<User>) {
+      const state = get();
+      if (state.live) {
+        const snapshot = await accountApi<AccountWorkspace>("/members/" + encodeURIComponent(id), {
+          department: patch.department, title: patch.title, role: patch.role, status: patch.status,
+        }, "PATCH", state.session?.orgId);
+        if (get().session?.orgId === state.session?.orgId) set((current) => applyAccount(current, snapshot));
+        return;
+      }
+      const prev = state.users.find((user) => user.id === id);
+      if (!prev) return;
       set((s) => ({ ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }));
-      const changes = (Object.keys(patch) as (keyof User)[]).filter((k) => prev[k] !== patch[k]).map((k) => ({ field: String(k), from: String(prev[k]), to: String(patch[k]) }));
-      mutateOrg((d) => audit(d, { action: "Updated", recordType: "User", recordId: id, description: `Updated ${prev.firstName} ${prev.lastName}`, changes }));
+      const changes = (Object.keys(patch) as (keyof User)[]).filter((key) => prev[key] !== patch[key])
+        .map((key) => ({ field: String(key), from: String(prev[key]), to: String(patch[key]) }));
+      mutateOrg((d) => audit(d, { action: "Updated", recordType: "User", recordId: id, description: "Updated " + prev.firstName + " " + prev.lastName, changes }));
     },
-    changePassword(current: string, next: string) {
-      const s = get();
-      const acc = s.accounts.find((a) => a.userId === s.session?.userId);
-      if (!acc || acc.password !== current) return { ok: false, error: "Current password is incorrect." };
-      set((st) => ({ ...st, accounts: st.accounts.map((a) => (a.userId === st.session?.userId ? { ...a, password: next } : a)) }));
-      return { ok: true };
+    async updateProfile(input: { firstName: string; lastName: string; department: string; title: string }) {
+      if (get().live) { await loadAccount("/me", input, "PATCH", get().session?.orgId); return; }
+      await this.updateUser(session().userId, input);
+    },
+    async changePassword(current: string, next: string) {
+      if (!get().live) return { ok: false, error: "Password changes are available for registered accounts." };
+      try { await loadAccount("/me/change-password", { current, next }); return { ok: true }; }
+      catch (error) { return { ok: false, error: message(error) }; }
     },
 
     // ---------------- Reports ----------------
@@ -542,6 +533,7 @@ function createActions(set: SetState, get: () => AppState) {
 
     // ---------------- Demo ----------------
     resetDemo() {
+      if (get().live) return;
       const keep = get().session;
       const fresh = initialState();
       set(() => ({ ...fresh, session: keep && fresh.users.some((u) => u.id === keep.userId) ? { ...keep, orgId: fresh.orgs[keep.orgId] ? keep.orgId : GOV_ID } : null }));
@@ -555,17 +547,43 @@ function createActions(set: SetState, get: () => AppState) {
   };
 }
 
+function applyAccount(state: AppState, snapshot: AccountWorkspace): AppState {
+  const orgs = Object.fromEntries(snapshot.organizations.map((org) => [org.id, emptyOrgData(org)]));
+  const users = [snapshot.user, ...snapshot.members.filter((member) => member.id !== snapshot.user.id)];
+  return {
+    ...state, authUnavailable: false, live: true, session: snapshot.session,
+    orgs: { [GOV_ID]: buildGovData(), ...orgs }, users,
+    pendingUserId: snapshot.pendingOrgName ? snapshot.user.id : undefined,
+    pendingOrgName: snapshot.pendingOrgName,
+  };
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState | null>(null);
   const ref = useRef<AppState | null>(null);
 
   useEffect(() => {
+    let active = true;
     const loaded = loadState();
-    ref.current = loaded;
-    setState(loaded);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded)); } catch {}
+    const initialize = async () => {
+      let next = loaded;
+      try {
+        const snapshot = await accountApi<AccountWorkspace | null>("/auth/session");
+        if (snapshot) next = applyAccount(loaded, snapshot);
+      } catch {
+        next = { ...loaded, authUnavailable: true };
+      }
+      if (active) {
+        ref.current = next;
+        setState(next);
+      }
+    };
+    void initialize();
+    return () => { active = false; };
   }, []);
   useEffect(() => {
-    if (state) {
+    if (state && !state.live) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch {
@@ -608,11 +626,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Ctx | null>(() => {
     const s = state.session;
     if (!s) return null;
-    const data = state.orgs[s.orgId] ?? state.orgs[GOV_ID];
-    const user = state.users.find((u) => u.id === s.userId)!;
+    const data = state.orgs[s.orgId];
+    const user = state.users.find((u) => u.id === s.userId);
+    if (!data || !user) return null;
     const years = availableFiscalYears(data);
     const fy = state.fiscalYear[s.orgId] && years.includes(state.fiscalYear[s.orgId]) ? state.fiscalYear[s.orgId] : fyOf(latestPosted(data), data.org.fiscalYearStartMonth);
-    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => roleCan(s.role, p), actions };
+    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage") && roleCan(s.role, p), actions };
   }, [state, actions]);
   if (!value) return null;
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

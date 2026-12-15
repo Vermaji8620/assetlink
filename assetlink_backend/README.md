@@ -18,3 +18,11 @@ The Next.js application defaults to this local API and forwards `/api/v1/*`.
 - Choose a function region close to Atlas and allowlist the backend project's outbound addresses in Atlas. Run the index setup command with the intended database and authorized network access before deploying routes that use the indexes.
 - In the separate Next.js project rooted at `assetlink_client`, set `ASSETLINK_BACKEND_URL` to the matching backend HTTPS origin before building. Use a stable preview deployment alias or preview domain. Verify that deployment protection permits the frontend rewrite to reach the backend.
 - Test the backend health URL directly, then request the same path on the frontend to verify the rewrite. Both responses should be uncached.
+
+## Accounts and organizations
+
+Use a MongoDB replica set or Atlas cluster for the account transactions. Run the updated `npm run db:setup` in each database before deploying Phase 2.
+
+Set `APP_ORIGIN` on the backend to the exact client HTTPS origin for the corresponding environment. Use the stable client preview alias for Preview. Set `RESEND_API_KEY` and `AUTH_EMAIL_FROM` to credentials and a sender authorized in Resend. Verification, reset and invitation links always use the configured client origin.
+
+For local development, start the client at `http://localhost:3000` or set `APP_ORIGIN` to the exact local address in use. Keep preview and production MongoDB databases and credentials separate.

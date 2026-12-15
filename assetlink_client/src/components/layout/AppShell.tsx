@@ -103,7 +103,7 @@ function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
             <>
               <div className="px-2.5 pt-1 pb-2 text-[12px] font-medium uppercase tracking-wide text-ink-400">Organizations</div>
               {orgs.map((o) => (
-                <MenuItem key={o.id} onClick={() => { actions.switchOrg(o.id); close(); toast.success(`Switched to ${o.name}`, `${o.framework} workspace loaded.`); router.push("/dashboard"); }}
+                <MenuItem key={o.id} onClick={async () => { try { await actions.switchOrg(o.id); close(); toast.success(`Switched to ${o.name}`, `${o.framework} workspace loaded.`); router.push("/dashboard"); } catch (error) { toast.error("Could not switch workspace", error instanceof Error ? error.message : undefined); } }}
                   icon={<span className="grid h-6 w-6 place-items-center rounded-md bg-brand-50 text-[11px] font-semibold text-brand-700">{o.logoInitials}</span>}>
                   <span className="flex-1 min-w-0">
                     <span className="block truncate">{o.name}</span>
@@ -168,7 +168,7 @@ function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
 }
 
 function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: () => void; onHelp: () => void }) {
-  const { data, user, role, fiscalYear, actions, org } = useApp();
+  const { data, user, role, fiscalYear, actions, org, state } = useApp();
   const pathname = usePathname();
   const router = useRouter();
   const toast = useToast();
@@ -253,14 +253,16 @@ function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: ()
               <div className="my-1 border-t border-line" />
               <MenuItem href="/profile" onClick={close} icon={<UserIcon className="h-4 w-4" />}>Profile</MenuItem>
               <MenuItem href="/notifications" onClick={close} icon={<Bell className="h-4 w-4" />}>Notifications</MenuItem>
-              <MenuItem href="/settings" onClick={close} icon={<Settings className="h-4 w-4" />}>Settings</MenuItem>
+              {!state.live && <MenuItem href="/settings" onClick={close} icon={<Settings className="h-4 w-4" />}>Settings</MenuItem>}
               <div className="my-1 border-t border-line" />
+              {!state.live && <>
               <div className="px-2.5 pt-1 pb-1 text-[12px] font-medium uppercase tracking-wide text-ink-400 flex items-center gap-1.5"><Shuffle className="h-3 w-3" /> View as role</div>
               {ROLES.map((r) => (
                 <MenuItem key={r} onClick={() => { actions.setRole(r); close(); toast.info(`Now viewing as ${r}`, "Navigation and permissions now reflect this role."); }} icon={<span className="w-4">{r === role && <Check className="h-4 w-4 text-brand-500" />}</span>}>{r}</MenuItem>
               ))}
+              </>}
               <div className="my-1 border-t border-line" />
-              <MenuItem danger onClick={() => { close(); actions.signOut(); router.push("/sign-in"); }} icon={<LogOut className="h-4 w-4" />}>Sign out</MenuItem>
+              <MenuItem danger onClick={async () => { try { await actions.signOut(); close(); router.push("/sign-in"); } catch (error) { toast.error("Could not sign out", error instanceof Error ? error.message : undefined); } }} icon={<LogOut className="h-4 w-4" />}>Sign out</MenuItem>
             </>
           )}
         </Dropdown>
