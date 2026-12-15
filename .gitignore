@@ -1,0 +1,121 @@
+# ==============================================================================
+# General / OS / IDEs
+# ==============================================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.iml
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# ==============================================================================
+# Environment Variables & Secrets
+# ==============================================================================
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.crt
+*.p12
+
+# ==============================================================================
+# Logs, Caches & Testing
+# ==============================================================================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+bun-debug.log*
+lerna-debug.log*
+
+tmp/
+temp/
+*.tmp
+*.bak
+.cache/
+.eslintcache
+.stylelintcache
+.prettiercache
+.turbo/
+
+coverage/
+.nyc_output/
+junit.xml
+test-results/
+playwright-report/
+
+# ==============================================================================
+# Node.js & TypeScript (Shared: assetlink_client & assetlink_backend)
+# ==============================================================================
+node_modules/
+.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# ==============================================================================
+# Client (assetlink_client — Next.js / React / TypeScript / Tailwind)
+# ==============================================================================
+assetlink_client/.next/
+assetlink_client/out/
+assetlink_client/next-env.d.ts
+assetlink_client/*.tsbuildinfo
+assetlink_client/.vercel/
+
+# ==============================================================================
+# Backend (assetlink_backend — Node.js / PostgreSQL / WeasyPrint / AWS)
+# ==============================================================================
+# Local runtime artifacts, generated PDFs & file uploads
+assetlink_backend/uploads/
+assetlink_backend/generated/
+assetlink_backend/storage/
+assetlink_backend/tmp/
+assetlink_backend/*.pdf
+
+# Python / WeasyPrint virtualenvs & bytecode (if used for PDF generation)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Local databases & dumps
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+pgdata/
+.pgdata/
+
+# AWS / Infrastructure tooling
+.aws-sam/
+.serverless/
+cdk.out/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
