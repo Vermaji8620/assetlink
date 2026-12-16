@@ -307,11 +307,12 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
     pages.filter((p) => match(p.label, p.keywords)).slice(0, term ? 5 : 6).forEach((p) => out.push({ group: "Pages", label: p.label, href: p.href, icon: <p.icon className="h-4 w-4" /> }));
     if (term) {
       const assets = state.live ? remoteResult?.result?.assets ?? [] : data.assets.filter((a) => match(a.name, a.id, a.serialNumber)).slice(0, 6);
-      assets.forEach((a) => out.push({ group: "Assets", label: a.name, sub: `${a.id} · ${a.department}`, href: !state.live && a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`, icon: <Building2 className="h-4 w-4" /> }));
+      assets.forEach((a) => out.push({ group: "Assets", label: a.name, sub: `${a.id} · ${a.department}`, href: a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`, icon: <Building2 className="h-4 w-4" /> }));
       const departments = state.live ? remoteResult?.result?.departments ?? [] : data.org.departments
         .filter((name) => match(name)).slice(0, 4).map((name) => ({ name, count: data.assets.filter((a) => a.department === name).length }));
       departments.forEach(({ name, count }) => out.push({ group: "Departments", label: name, sub: count + " assets", href: "/assets?department=" + encodeURIComponent(name), icon: <LayoutGrid className="h-4 w-4" /> }));
-      data.grants.filter((g) => match(g.name, g.id, g.funder)).slice(0, 4).forEach((g) => out.push({ group: "Grants", label: g.name, sub: `${g.id} · ${g.funder}`, href: `/grants/${g.id}`, icon: <HandCoins className="h-4 w-4" /> }));
+      const grants = state.live ? remoteResult?.result?.grants ?? [] : data.grants.filter((g) => match(g.name, g.id, g.funder)).slice(0, 4);
+      grants.forEach((g) => out.push({ group: "Grants", label: g.name, sub: `${g.id} · ${g.funder}`, href: `/grants/${g.id}`, icon: <HandCoins className="h-4 w-4" /> }));
       REPORTS.filter((r) => match(r.title, r.group)).slice(0, 4).forEach((r) => out.push({ group: "Financial reports", label: r.title, sub: r.group, href: `/reports?report=${r.key}`, icon: <FileText className="h-4 w-4" /> }));
     }
     return out;

@@ -5,7 +5,9 @@ import { appOrigin, AuthError, digest } from "./auth-security.ts";
 import { assetFields, conflictingAsset, csvFields, invalidAsset, objectValue, previousMonthEnd, textValue, type AssetFields } from "./asset-input.ts";
 import { getDatabase } from "./database.ts";
 
-type AssetRecord = Omit<AssetFields, "status"> & {
+export type DocumentSummary = { id: string; name: string; kind: string; size: number; uploadedAt: string; uploadedBy: string };
+
+export type AssetRecord = Omit<AssetFields, "status"> & {
   status: AssetFields["status"] | "Pending Disposition" | "Disposed";
   _id: string;
   orgId: string;
@@ -15,17 +17,26 @@ type AssetRecord = Omit<AssetFields, "status"> & {
   depreciatedThrough: string;
   createFingerprint: string;
   impairmentFlag?: boolean;
-  documents: unknown[];
+  documents: DocumentSummary[];
+  grantId?: string;
+  grantAmountCents?: number;
 };
-const records = (db: Db) => db.collection<AssetRecord>("assets");
+export const records = (db: Db) => db.collection<AssetRecord>("assets");
 const writerRoles: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant"];
 const notFound = () => new AuthError(404, "ASSET_NOT_FOUND", "Asset not found.");
 export const assetRouter = Router();
 
-type Workspace = { org: Organization; actor: string; userId: string };
+export type Workspace = { org: Organization; actor: string; userId: string; role: Role };
 type AssetHandler = (db: Db, scope: Workspace, req: Request, res: Response) => Promise<void>;
 
-function scoped(handler: AssetHandler, write = false): RequestHandler {
+const assessmentRoles: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager"];
+const grantRoles: Role[] = ["Organization Administrator", "Finance Director", "Accountant"];
+export function canWriteWorkspaceRole(role: Role, area: "asset" | "grant" | "assessment") {
+  const roles = area === "grant" ? grantRoles : area === "assessment" ? assessmentRoles : writerRoles;
+  return roles.includes(role);
+}
+
+export function scoped(handler: AssetHandler, write: boolean | "grant" | "assessment" = false): RequestHandler {
   return async (req, res) => {
     if (write && req.get("origin") !== appOrigin()) throw new AuthError(403, "INVALID_ORIGIN", "Request origin is not allowed.");
     const db = await getDatabase();
@@ -34,26 +45,28 @@ function scoped(handler: AssetHandler, write = false): RequestHandler {
       throw new AuthError(409, "WORKSPACE_CHANGED", "The active workspace changed. Refresh and try again.");
     }
     const membership = await members(db).findOne({ orgId: session.orgId, userId: account._id, status: "Active" });
-    if (!membership || (write && !writerRoles.includes(membership.role))) {
+    if (!membership || (write && !canWriteWorkspaceRole(membership.role, write === true ? "asset" : write))) {
       throw new AuthError(403, "FORBIDDEN", "You do not have permission for this asset operation.");
     }
     const org = await organizations(db).findOne({ _id: session.orgId });
     if (!org) throw new AuthError(404, "WORKSPACE_NOT_FOUND", "Workspace not found.");
-    await handler(db, { org, userId: account._id, actor: account.firstName + " " + account.lastName }, req, res);
+    await handler(db, { org, role: membership.role, userId: account._id, actor: account.firstName + " " + account.lastName }, req, res);
   };
 }
 
-function publicAsset(record: AssetRecord) {
-  const { _id, orgId, createFingerprint, acquisitionCents, additionalCents, salvageCents, ...asset } = record;
+export function publicAsset(record: AssetRecord) {
+  const { _id, orgId, createFingerprint, acquisitionCents, additionalCents, salvageCents, grantAmountCents, ...asset } = record;
   return {
     ...asset,
+    fundingSource: asset.grantId ? "Grant" : asset.fundingSource,
+    grantAmount: grantAmountCents == null ? undefined : grantAmountCents / 100,
     acquisitionCost: acquisitionCents / 100, additionalCosts: additionalCents / 100, salvageValue: salvageCents / 100,
     decliningRate: asset.decliningRate ?? undefined, totalUnits: asset.totalUnits ?? undefined,
     unitsUsed: asset.unitsUsed ?? undefined, targetCondition: asset.targetCondition ?? undefined, infraType: asset.infraType ?? undefined,
   };
 }
 
-function operationKey(value: unknown) {
+export function operationKey(value: unknown) {
   if (typeof value !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) {
     throw invalidAsset("The request needs a valid operation ID.");
   }
@@ -91,7 +104,11 @@ async function assetEvent(db: Db, scope: Workspace, asset: AssetRecord, action: 
   }, { session });
 }
 
-async function runWrite<T>(db: Db, write: (session: ClientSession) => Promise<T>) {
+export function nextRevision(previous: string) {
+  return new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
+}
+
+export async function runWrite<T>(db: Db, write: (session: ClientSession) => Promise<T>) {
   // A concurrent upsert of the same counter or operation can surface a duplicate key.
   try {
     return await db.client.withSession(session => session.withTransaction(() => write(session)));
@@ -142,7 +159,6 @@ assetRouter.post("/assets", json({ limit: "16kb" }), scoped(async (db, scope, re
 assetRouter.patch("/assets/:id", json({ limit: "16kb" }), scoped(async (db, scope, req, res) => {
   const id = assetId(req);
   const input = objectValue(req.body);
-  const fields = assetFields(input, scope.org);
   const revision = textValue(input.updatedAt, "Last updated timestamp", 30, 1);
   const asset = await runWrite(db, async session => {
     const filter = { orgId: scope.org._id, id };
@@ -150,9 +166,16 @@ assetRouter.patch("/assets/:id", json({ limit: "16kb" }), scoped(async (db, scop
     if (!previous) throw notFound();
     if (previous.status === "Disposed") throw conflictingAsset("Disposed assets cannot be edited.");
     if (previous.updatedAt !== revision) throw conflictingAsset("This asset changed. Refresh before editing it again.");
+    const fields = assetFields({ ...input, fundingSource: input.fundingSource === "Grant" && previous.grantId ? previous.fundingSource : input.fundingSource }, scope.org);
+    if ((previous.grantAmountCents ?? 0) > fields.acquisitionCents + fields.additionalCents) {
+      throw conflictingAsset("The asset cost cannot be lower than its grant allocation.");
+    }
+    const hasAssessment = previous.category === "Infrastructure" && await db.collection("infrastructureAssessments")
+      .findOne({ orgId: scope.org._id, assetId: id }, { session, projection: { _id: 1 } });
+    if (hasAssessment && fields.category !== "Infrastructure") throw conflictingAsset("An asset with condition assessments must remain in the Infrastructure category.");
     if (fields.status === "Draft" && previous.status !== "Draft") throw conflictingAsset("Only an existing draft can be saved as a draft.");
     const updated: AssetRecord = {
-      ...previous, ...fields, status: previous.status === "Pending Disposition" ? previous.status : fields.status,
+      ...previous, ...fields, condition: hasAssessment ? previous.condition : fields.condition, status: previous.status === "Pending Disposition" ? previous.status : fields.status,
       updatedAt: new Date(Math.max(Date.now(), Date.parse(previous.updatedAt) + 1)).toISOString(),
       depreciatedThrough: previous.depreciatedThrough === previousMonthEnd(previous.inServiceDate)
         ? previousMonthEnd(fields.inServiceDate) : previous.depreciatedThrough,
@@ -244,13 +267,15 @@ assetRouter.get("/search", scoped(async (db, { org }, req, res) => {
   const pattern = new RegExp(literal, "i");
   const departments = org.departments.filter(department => pattern.test(department)).slice(0, 4);
   const collection = records(db);
-  const [assets, counts] = await Promise.all([
+  const [assets, counts, grants] = await Promise.all([
     collection.find({ orgId: org._id, $or: [{ name: pattern }, { id: pattern }, { serialNumber: pattern }] })
       .project({ _id: 0, id: 1, name: 1, department: 1, category: 1 }).sort({ id: 1 }).limit(6).toArray(),
     departments.length ? collection.aggregate<{ _id: string; count: number }>([
       { $match: { orgId: org._id, department: { $in: departments } } },
       { $group: { _id: "$department", count: { $sum: 1 } } },
     ]).toArray() : [],
+    db.collection("grants").find({ orgId: org._id, $or: [{ name: pattern }, { id: pattern }, { funder: pattern }] })
+      .project({ _id: 0, id: 1, name: 1, funder: 1 }).sort({ id: 1 }).limit(4).toArray(),
   ]);
-  res.json({ assets, departments: departments.map(name => ({ name, count: counts.find(entry => entry._id === name)?.count ?? 0 })) });
+  res.json({ assets, grants, departments: departments.map(name => ({ name, count: counts.find(entry => entry._id === name)?.count ?? 0 })) });
 }));

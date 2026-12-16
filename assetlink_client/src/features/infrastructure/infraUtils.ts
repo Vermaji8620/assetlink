@@ -5,7 +5,7 @@ import { addMonthsEnd, parseDate } from "@/utils/format";
 export const intervalMonths = (a: Asset) => (a.infraType === "Bridges" ? 12 : 36);
 
 export function infraStatus(a: Asset, assessments: ConditionAssessment[], today: string) {
-  const list = assessments.filter((x) => x.assetId === a.id).sort((x, y) => x.date.localeCompare(y.date));
+  const list = assessments.filter((x) => x.assetId === a.id).sort((x, y) => x.date.localeCompare(y.date) || (x.recordedAt ?? "").localeCompare(y.recordedAt ?? ""));
   const latest = list[list.length - 1];
   const nextDue = latest ? addMonthsEnd(latest.date, intervalMonths(a)) : undefined;
   const overdue = !!nextDue && parseDate(nextDue) < parseDate(today);

@@ -15,7 +15,6 @@ import { NbvLineChart } from "@/components/charts";
 import { RecordNotFound } from "@/features/system/SystemPages";
 import { DispositionModal } from "@/features/dispositions/DispositionModal";
 import { annualSchedule, assetValues, depreciableBase, grossCost, isDepreciable } from "@/lib/depreciation";
-import { request } from "@/services/mockApi";
 import { buildPdf, savePdf } from "@/utils/export";
 import { cn, fmtBytes, fmtDate, fmtDateTime, fmtUSD, monthLabel } from "@/utils/format";
 import type { AssetDocument } from "@/types";
@@ -93,7 +92,7 @@ export function AssetDetailsPage() {
         </>}
         actions={<>
           <Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadSummary}>Download Summary</Button>
-          {!state.live && can("asset:write") && asset.status !== "Disposed" && <Button variant="secondary" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button>}
+          {can("asset:write") && asset.status !== "Disposed" && <Button variant="secondary" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button>}
           {can("asset:write") && asset.status !== "Disposed" && (!state.live || asset.status !== "Draft") && <Button variant="secondary" icon={<ScanSearch className="h-4 w-4" />} onClick={() => { setChecked([]); setImpNote(""); setImpOpen(true); }}>Review Impairment</Button>}
           {can("disposition:request") && asset.status !== "Disposed" && asset.status !== "Pending Disposition" && <Button variant="secondary" icon={<Archive className="h-4 w-4" />} onClick={startDisposition}>Initiate Disposition</Button>}
           {can("asset:write") && asset.status !== "Disposed" && <Button icon={<Pencil className="h-4 w-4" />} href={`/assets/${asset.id}/edit`}>Edit Asset</Button>}
@@ -193,11 +192,15 @@ export function AssetDetailsPage() {
                   <li key={d.id} className="flex items-center gap-3 px-4 py-3">
                     <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600"><FileText className="h-4 w-4" /></span>
                     <div className="min-w-0 flex-1"><div className="truncate text-[13.5px] font-medium text-ink-900">{d.name}</div><div className="text-[12px] text-ink-500">{d.kind} · {fmtBytes(d.size)} · {d.uploadedBy} · {fmtDate(d.uploadedAt)}</div></div>
-                    {!state.live && can("asset:write") && asset.status !== "Disposed" && <button aria-label={`Remove ${d.name}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-danger-50 hover:text-danger-600" onClick={() => setRemoveDoc(d)}><Trash2 className="h-4 w-4" /></button>}
+                    {state.live && <Button size="sm" variant="ghost" icon={<Download className="h-4 w-4" />} aria-label={"Download " + d.name} onClick={async () => {
+                      try { await actions.downloadDocument(d.id); }
+                      catch (error) { toast.error("Download failed", error instanceof Error ? error.message : undefined); }
+                    }} />}
+                    {can("asset:write") && asset.status !== "Disposed" && <button aria-label={`Remove ${d.name}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-danger-50 hover:text-danger-600" onClick={() => setRemoveDoc(d)}><Trash2 className="h-4 w-4" /></button>}
                   </li>
                 ))}
               </ul>
-            ) : <EmptyState icon={<FileText className="h-5 w-5" />} title="No supporting documents" body="Attach invoices, photographs, agreements or inspection reports to support audit review." action={!state.live && can("asset:write") ? <Button onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button> : undefined} />
+            ) : <EmptyState icon={<FileText className="h-5 w-5" />} title="No supporting documents" body="Attach invoices, photographs, agreements or inspection reports to support audit review." action={can("asset:write") && asset.status !== "Disposed" ? <Button onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button> : undefined} />
           )}
 
           {tab === "grant" && (
@@ -242,9 +245,15 @@ export function AssetDetailsPage() {
         </div>
       </Card>
 
-      <Modal open={docOpen} onClose={() => setDocOpen(false)} title="Add Documents" description={`Attach supporting documents to ${asset.name}.`}
-        footer={<><Button variant="secondary" onClick={() => setDocOpen(false)}>Cancel</Button><Button disabled={!newDocs.length} loading={busy} onClick={async () => { setBusy(true); await request(() => actions.addAssetDocuments(asset.id, newDocs)); setBusy(false); setDocOpen(false); setTab("documents"); toast.success(`${newDocs.length} document${newDocs.length > 1 ? "s" : ""} added`); }}>Upload</Button></>}>
-        <FileDrop value={newDocs} onChange={setNewDocs} uploadedBy={`${user.firstName} ${user.lastName}`} />
+      <Modal open={docOpen} onClose={() => { if (!busy) setDocOpen(false); }} title="Add Documents" description={`Attach supporting documents to ${asset.name}.`}
+        footer={<><Button variant="secondary" disabled={busy} onClick={() => setDocOpen(false)}>Cancel</Button><Button disabled={!newDocs.length} loading={busy} onClick={async () => { setBusy(true);
+          try {
+            await actions.addAssetDocuments(asset.id, newDocs);
+            setDocOpen(false); setTab("documents"); toast.success("Documents uploaded");
+          } catch (error) {
+            toast.error("Could not upload all documents", error instanceof Error ? error.message : undefined);
+          } finally { setBusy(false); } }}>Upload</Button></>}>
+        <FileDrop keepFiles={state.live} disabled={busy} value={newDocs} onChange={setNewDocs} uploadedBy={`${user.firstName} ${user.lastName}`} />
       </Modal>
 
       <Modal open={impOpen} onClose={() => setImpOpen(false)} title="Review Impairment Indicators" description="Identify events or changes in circumstances that may indicate a significant, unexpected decline in service utility."
@@ -270,7 +279,13 @@ export function AssetDetailsPage() {
         onConfirm={() => { setGrantWarn(false); setDisposeOpen(true); }} />
       <ConfirmDialog open={!!removeDoc} onClose={() => setRemoveDoc(null)} tone="danger" title="Remove document?" confirmLabel="Remove"
         body={<>Remove <b>{removeDoc?.name}</b> from this asset? The removal is recorded in the audit trail.</>}
-        onConfirm={() => { actions.removeAssetDocument(asset.id, removeDoc!.id); setRemoveDoc(null); toast.success("Document removed"); }} />
+        loading={busy} onConfirm={async () => {
+          if (!removeDoc) return;
+          setBusy(true);
+          try { await actions.removeAssetDocument(asset.id, removeDoc.id); setRemoveDoc(null); toast.success("Document removed"); }
+          catch (error) { toast.error("Could not remove document", error instanceof Error ? error.message : undefined); }
+          finally { setBusy(false); }
+        }} />
       <DispositionModal open={disposeOpen} onClose={() => setDisposeOpen(false)} assetId={asset.id} onCreated={() => router.push("/dispositions")} />
     </div>
   );

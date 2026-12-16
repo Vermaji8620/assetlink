@@ -1,3 +1,4 @@
+import type { Grant } from "@/types";
 import { accountApi } from "./accountApi";
 import type { Asset, AuditEntry } from "@/types";
 
@@ -44,6 +45,7 @@ export function commitCsv(orgId: string, rows: CsvAssetRow[], operationId: strin
 
 export interface AssetSearchResults {
   assets: Pick<Asset, "id" | "name" | "department" | "category">[];
+  grants: Pick<Grant, "id" | "name" | "funder">[];
   departments: { name: string; count: number }[];
 }
 

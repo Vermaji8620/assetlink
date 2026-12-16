@@ -100,7 +100,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
   const { data, org, user, actions, state } = useApp();
   const router = useRouter();
   const toast = useToast();
-  const [docs, setDocs] = useState<AssetDocument[]>(existing?.documents ?? []);
+  const [docs, setDocs] = useState<AssetDocument[]>(state.live ? [] : existing?.documents ?? []);
   const [saving, setSaving] = useState<"draft" | "save" | null>(null);
   const originalRevision = useRef(existing?.updatedAt);
   const operation = useRef<{ signature: string; id: string } | null>(null);
@@ -123,7 +123,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
           restrictions: "", dispositionRequirements: "", infraType: "", network: "", subsystem: "", targetCondition: "",
         },
   });
-  const dirty = isDirty || docs.length !== (existing?.documents.length ?? 0);
+  const dirty = isDirty || docs.length !== (state.live ? 0 : existing?.documents.length ?? 0);
   const { dialog, confirmLeave } = useUnsavedChanges(dirty && !saving);
   const v = watch();
   const grant = data.grants.find((g) => g.id === v.grantId);
@@ -158,7 +158,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
     network: f.category === "Infrastructure" ? f.network : undefined, subsystem: f.category === "Infrastructure" ? f.subsystem : undefined,
     targetCondition: f.method === "Modified Approach" ? Number(f.targetCondition) || undefined : undefined,
     updatedAt: originalRevision.current ?? "",
-    documents: docs,
+    documents: state.live ? [] : docs,
   });
 
   const onInvalid = (e: FieldErrors) => {
@@ -173,6 +173,14 @@ function AssetForm({ existing }: { existing?: Asset }) {
     return actions.saveAsset(input, true, operation.current.id);
   }
 
+  async function uploadAfterSave(id: string) {
+    if (!state.live || !docs.length) return;
+    try { await actions.addAssetDocuments(id, docs); }
+    catch (error) {
+      toast.error("Asset saved. Some documents could not be uploaded.", (error instanceof Error ? error.message + " " : "") + "Retry from the asset’s Documents section.");
+    }
+  }
+
   const submit = handleSubmit(async (f) => {
     if (saving) return;
     if (!state.live && isNew && data.assets.some((a) => a.id === f.id)) { toast.error("Asset ID already exists", "Choose a different Asset ID."); return; }
@@ -180,8 +188,9 @@ function AssetForm({ existing }: { existing?: Asset }) {
     const status = existing ? (existing.status === "Draft" ? "Active" : existing.status) : "Active";
     try {
       const id = await save(toAsset(f, status));
+      await uploadAfterSave(id);
       toast.success(isNew ? "Asset registered" : "Changes saved", f.name + " (" + id + ")");
-      router.push(f.category === "Infrastructure" && !state.live ? "/infrastructure/" + id : "/assets/" + id);
+      router.push(f.category === "Infrastructure" && !docs.length ? "/infrastructure/" + id : "/assets/" + id);
     } catch (error) {
       toast.error("Could not save asset", error instanceof Error ? error.message : undefined);
       setSaving(null);
@@ -193,7 +202,8 @@ function AssetForm({ existing }: { existing?: Asset }) {
     if (!f.name || f.name.trim().length < 3) { toast.error("Add an asset name", "A draft needs at least a name."); document.getElementById("a-name")?.focus(); return; }
     setSaving("draft");
     try {
-      await save(toAsset(f, "Draft"));
+      const id = await save(toAsset(f, "Draft"));
+      await uploadAfterSave(id);
       toast.success("Draft saved", "You can finish registering this asset later from the Under Review tab.");
       router.push("/assets");
     } catch (error) {
@@ -240,7 +250,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
             <Field label="In-service date" htmlFor="a-inServiceDate" error={err("inServiceDate")} required hint="Depreciation begins in this month."><Input id="a-inServiceDate" type="date" invalid={!!errors.inServiceDate} {...register("inServiceDate")} /></Field>
             <Field label="Acquisition cost" htmlFor="a-acquisitionCost" error={err("acquisitionCost")} required><Input id="a-acquisitionCost" prefix="$" type="number" min={0} step="0.01" invalid={!!errors.acquisitionCost} {...register("acquisitionCost")} /></Field>
             <Field label="Capitalizable additional costs" htmlFor="a-additionalCosts" error={err("additionalCosts")} hint="Freight, installation, site preparation."><Input id="a-additionalCosts" prefix="$" type="number" min={0} step="0.01" {...register("additionalCosts")} /></Field>
-            <Field label="Funding source" htmlFor="a-fundingSource"><Select id="a-fundingSource" {...register("fundingSource")}>{["General Fund", "Capital Projects Fund", "Enterprise Fund", "Donation", ...(!state.live ? ["Grant"] : [])].map((c) => <option key={c}>{c}</option>)}</Select></Field>
+            <Field label="Funding source" htmlFor="a-fundingSource"><Select id="a-fundingSource" {...register("fundingSource")}>{["General Fund", "Capital Projects Fund", "Enterprise Fund", "Donation", ...(!state.live || existing?.grantId ? ["Grant"] : [])].map((c) => <option key={c}>{c}</option>)}</Select></Field>
             {preview.belowThreshold && <div className="sm:col-span-2"><Alert tone="amber">Total cost is below the {fmtUSD(org.capitalizationThreshold)} capitalization threshold. Items below the threshold are usually expensed rather than capitalized.</Alert></div>}
           </Section>
 
@@ -295,13 +305,14 @@ function AssetForm({ existing }: { existing?: Asset }) {
               </>
             )}
           </Section>
+          </>}
+          {state.live && existing?.grantId && <p className="text-sm text-ink-500">Manage this allocation from the grant record.</p>}
 
           <Card className="p-5 sm:p-6">
             <h2 className="text-[15px] font-semibold">Documents</h2>
             <p className="text-[13px] text-ink-500 mt-0.5">Purchase invoices, photographs, acquisition agreements, inspection reports and grant documents.</p>
-            <div className="mt-5"><FileDrop value={docs} onChange={setDocs} uploadedBy={`${user.firstName} ${user.lastName}`} /></div>
+            <div className="mt-5"><FileDrop keepFiles={state.live} disabled={!!saving} value={docs} onChange={setDocs} uploadedBy={`${user.firstName} ${user.lastName}`} /></div>
           </Card>
-          </>}
         </div>
 
         <aside className="space-y-4 xl:sticky xl:top-24 h-fit">

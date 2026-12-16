@@ -71,6 +71,7 @@ export interface AssetDocument {
   size: number; // bytes
   uploadedAt: string;
   uploadedBy: string;
+  file?: File;
 }
 
 export interface Asset {
@@ -122,6 +123,7 @@ export type InfraType =
 
 export interface ConditionAssessment {
   id: string;
+  recordedAt?: string;
   assetId: string;
   date: string;
   score: number; // 0-100 condition index
@@ -136,6 +138,8 @@ export interface ConditionAssessment {
 export type GrantStatus = "Active" | "Closed" | "Pending";
 export interface Grant {
   id: string;
+  updatedAt?: string;
+  allocated?: number;
   name: string;
   funder: string;
   program: string;
@@ -195,6 +199,7 @@ export type ComplianceCategory =
 
 export interface ComplianceItem {
   id: string;
+  updatedAt?: string;
   title: string;
   category: ComplianceCategory;
   status: ReviewStatus;

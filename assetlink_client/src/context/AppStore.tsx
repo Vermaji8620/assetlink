@@ -10,6 +10,7 @@ import { accumulatedAt, depreciableBase, grossCost, isDepreciable, monthsInServi
 import { availableFiscalYears, fyOf, latestPosted } from "@/lib/analytics";
 import { can as roleCan, type Permission } from "@/lib/permissions";
 import { commitCsv, fetchRegister, type CsvAssetRow } from "@/services/assetApi";
+import { downloadWorkspaceDocument, loadWorkspaceRecords, uploadDocument, type RecordChanges } from "@/services/workspaceRecordsApi";
 import { AccountApiError, accountApi, type AccountWorkspace } from "@/services/accountApi";
 import { addMonthsEnd, fmtUSD, monthLabel, nowISO, parseDate, todayISO } from "@/utils/format";
 
@@ -175,6 +176,42 @@ function createActions(set: SetState, get: () => AppState) {
     }).catch(() => {});
   }
 
+  function applyRecordChanges(active: Session, changes: RecordChanges) {
+    if (get().session?.orgId !== active.orgId || get().session?.userId !== active.userId) return;
+    if (changes.asset) updateRegister(active, [changes.asset]);
+    if (!changes.grant && !changes.assessment && !changes.issue) return;
+    set((state) => {
+      const data = state.orgs[active.orgId];
+      const replace = <T extends { id: string }>(items: T[], updated?: T) => updated
+        ? items.some((item) => item.id === updated.id) ? items.map((item) => item.id === updated.id ? updated : item) : [updated, ...items]
+        : items;
+      const previousGrant = changes.grant && data.grants.find((grant) => grant.id === changes.grant?.id);
+      const previousIssue = changes.issue && data.compliance.find((issue) => issue.id === changes.issue?.id);
+      const issue = previousIssue?.updatedAt && changes.issue?.updatedAt && previousIssue.updatedAt > changes.issue.updatedAt ? undefined : changes.issue;
+      const grant = previousGrant?.updatedAt && changes.grant?.updatedAt && previousGrant.updatedAt > changes.grant.updatedAt ? undefined : changes.grant;
+      return { ...state, orgs: { ...state.orgs, [active.orgId]: {
+        ...data, grants: replace(data.grants, grant), assessments: replace(data.assessments, changes.assessment),
+        compliance: replace(data.compliance, issue),
+      } } };
+    });
+  }
+
+  async function writeRecords(path: string, input: object | undefined, method = "POST") {
+    const active = session();
+    const changes = await accountApi<RecordChanges>(path, input, method, active.orgId);
+    applyRecordChanges(active, changes);
+    return changes;
+  }
+
+  async function attachFiles(parentType: "asset" | "grant", parentId: string, docs: AssetDocument[]) {
+    const active = session();
+    for (const doc of docs) {
+      if (!doc.file) continue;
+      if (get().session?.orgId !== active.orgId || get().session?.userId !== active.userId) throw new Error("The active workspace changed.");
+      applyRecordChanges(active, await uploadDocument(active.orgId, parentType, parentId, doc));
+    }
+  }
+
   const message = (error: unknown) => error instanceof Error ? error.message : "The request failed.";
   async function loadAccount(path: string, input: object, method?: string, orgId?: string) {
     const snapshot = await accountApi<AccountWorkspace>(path, input, method, orgId);
@@ -254,9 +291,11 @@ function createActions(set: SetState, get: () => AppState) {
     async loadRegister(signal?: AbortSignal) {
       const active = get().session;
       if (!active || !get().live) return;
-      const register = await fetchRegister(active.orgId, signal);
+      const [register, related] = await Promise.all([
+        fetchRegister(active.orgId, signal), loadWorkspaceRecords(active.orgId, signal),
+      ]);
       if (!signal?.aborted && get().session === active) {
-        set((state) => ({ ...state, orgs: { ...state.orgs, [active.orgId]: { ...state.orgs[active.orgId], ...register } } }));
+        set((state) => ({ ...state, orgs: { ...state.orgs, [active.orgId]: { ...state.orgs[active.orgId], ...register, ...related } } }));
       }
     },
     async importAssets(rows: CsvAssetRow[], operationId: string) {
@@ -269,7 +308,8 @@ function createActions(set: SetState, get: () => AppState) {
       if (get().live) {
         const active = session();
         const path = isNew ? "/assets" : "/assets/" + encodeURIComponent(input.id);
-        const asset = await accountApi<Asset>(path, { ...input, operationId }, isNew ? "POST" : "PATCH", active.orgId);
+        const { documents, ...fields } = input;
+        const asset = await accountApi<Asset>(path, { ...fields, operationId }, isNew ? "POST" : "PATCH", active.orgId);
         updateRegister(active, [asset]);
         return asset.id;
       }
@@ -312,14 +352,16 @@ function createActions(set: SetState, get: () => AppState) {
       });
       return input.id;
     },
-    addAssetDocuments(assetId: string, docs: AssetDocument[]) {
+    async addAssetDocuments(assetId: string, docs: AssetDocument[]) {
+      if (get().live) return attachFiles("asset", assetId, docs);
       mutateOrg((d) => {
         const a = d.assets.find((x) => x.id === assetId)!;
         const next = setAsset(d, assetId, (x) => ({ ...x, documents: [...docs, ...x.documents] }));
         return audit(next, { action: "Updated", recordType: "Asset", recordId: assetId, department: a.department, description: `Added ${docs.length} document${docs.length > 1 ? "s" : ""} to ${a.name}`, changes: docs.map((x) => ({ field: "Document", from: "—", to: x.name })) });
       });
     },
-    removeAssetDocument(assetId: string, docId: string) {
+    async removeAssetDocument(assetId: string, docId: string) {
+      if (get().live) { await writeRecords("/documents/" + encodeURIComponent(docId), undefined, "DELETE"); return; }
       mutateOrg((d) => {
         const a = d.assets.find((x) => x.id === assetId)!;
         const doc = a.documents.find((x) => x.id === docId);
@@ -381,7 +423,10 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Infrastructure ----------------
-    addAssessment(ca: Omit<ConditionAssessment, "id" | "rating">) {
+    async addAssessment(ca: Omit<ConditionAssessment, "id" | "rating">, operationId?: string) {
+      if (get().live) {
+        return writeRecords("/infrastructure/" + encodeURIComponent(ca.assetId) + "/assessments", { ...ca, operationId });
+      }
       mutateOrg((d) => {
         const rating = ca.score >= 85 ? "Excellent" : ca.score >= 70 ? "Good" : ca.score >= 55 ? "Fair" : "Poor";
         const a = d.assets.find((x) => x.id === ca.assetId)!;
@@ -403,7 +448,14 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Grants ----------------
-    saveGrant(g: Grant, isNew: boolean) {
+    async saveGrant(g: Grant, isNew: boolean, operationId?: string) {
+      if (get().live) {
+        const active = session();
+        const { documents, restrictions, history, ...fields } = g;
+        const grant = await accountApi<Grant>(isNew ? "/grants" : "/grants/" + encodeURIComponent(g.id), { ...fields, operationId }, isNew ? "POST" : "PATCH", active.orgId);
+        applyRecordChanges(active, { grant });
+        return grant.id;
+      }
       mutateOrg((d) => {
         if (isNew) {
           const next = { ...d, grants: [{ ...g, history: [{ date: nowISO(), text: "Grant record created", user: actor() }] }, ...d.grants] };
@@ -415,8 +467,10 @@ function createActions(set: SetState, get: () => AppState) {
         const next = { ...d, grants: d.grants.map((x) => (x.id === g.id ? { ...g, history: [{ date: nowISO(), text: "Grant details updated", user: actor() }, ...g.history] } : x)) };
         return audit(next, { action: "Updated", recordType: "Grant", recordId: g.id, description: `Updated grant ${g.name}`, changes });
       });
+      return g.id;
     },
-    associateAsset(grantId: string, assetId: string, amount: number, restrictions?: string) {
+    async associateAsset(grantId: string, assetId: string, amount: number, restrictions?: string) {
+      if (get().live) { await writeRecords("/grants/" + encodeURIComponent(grantId) + "/assets/" + encodeURIComponent(assetId), { amount }, "PUT"); return; }
       mutateOrg((d) => {
         const g = d.grants.find((x) => x.id === grantId)!;
         const a = d.assets.find((x) => x.id === assetId)!;
@@ -426,7 +480,8 @@ function createActions(set: SetState, get: () => AppState) {
         return notify(next, { title: "New grant-funded asset has been registered", body: `${a.name} was linked to ${g.name}.`, category: "Grants", href: `/grants/${grantId}` });
       });
     },
-    removeAssociation(assetId: string) {
+    async removeAssociation(assetId: string, grantId?: string) {
+      if (get().live) { await writeRecords("/grants/" + encodeURIComponent(grantId ?? "") + "/assets/" + encodeURIComponent(assetId), undefined, "DELETE"); return; }
       mutateOrg((d) => {
         const a = d.assets.find((x) => x.id === assetId)!;
         const g = d.grants.find((x) => x.id === a.grantId);
@@ -435,14 +490,27 @@ function createActions(set: SetState, get: () => AppState) {
         return audit(next, { action: "Updated", recordType: "Grant", recordId: g?.id ?? "—", department: a.department, description: `Removed ${a.name} from ${g?.name ?? "grant"}`, changes: [{ field: "Asset", from: a.id, to: "—" }] });
       });
     },
-    addRestriction(grantId: string, text: string, reviewDate?: string) {
+    async addRestriction(grantId: string, text: string, reviewDate?: string, operationId?: string) {
+      if (get().live) {
+        const active = session();
+        const grant = await accountApi<Grant>("/grants/" + encodeURIComponent(grantId) + "/restrictions", { text, reviewDate, operationId }, "POST", active.orgId);
+        applyRecordChanges(active, { grant });
+        return;
+      }
       mutateOrg((d) => {
         const g = d.grants.find((x) => x.id === grantId)!;
         const next = { ...d, grants: d.grants.map((x) => (x.id === grantId ? { ...x, restrictions: [...x.restrictions, { id: `${grantId}-R${Date.now().toString().slice(-4)}`, text, reviewDate }], history: [{ date: nowISO(), text: "Added funding restriction", user: actor() }, ...x.history] } : x)) };
         return audit(next, { action: "Updated", recordType: "Grant", recordId: grantId, description: `Added restriction to ${g.name}`, changes: [{ field: "Restrictions", from: `${g.restrictions.length} items`, to: `${g.restrictions.length + 1} items` }] });
       });
     },
-    addGrantDocuments(grantId: string, docs: AssetDocument[]) {
+    async downloadDocument(docId: string) {
+      await downloadWorkspaceDocument(session().orgId, docId);
+    },
+    async removeGrantDocument(docId: string) {
+      await writeRecords("/documents/" + encodeURIComponent(docId), undefined, "DELETE");
+    },
+    async addGrantDocuments(grantId: string, docs: AssetDocument[]) {
+      if (get().live) return attachFiles("grant", grantId, docs);
       mutateOrg((d) => {
         const g = d.grants.find((x) => x.id === grantId)!;
         const next = { ...d, grants: d.grants.map((x) => (x.id === grantId ? { ...x, documents: [...docs, ...x.documents], history: [{ date: nowISO(), text: `Uploaded ${docs.map((y) => y.name).join(", ")}`, user: actor() }, ...x.history] } : x)) };
@@ -685,7 +753,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!data || !user) return null;
     const years = availableFiscalYears(data);
     const fy = state.fiscalYear[s.orgId] && years.includes(state.fiscalYear[s.orgId]) ? state.fiscalYear[s.orgId] : fyOf(data.registerAsOf ?? latestPosted(data), data.org.fiscalYearStartMonth);
-    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage" || p === "asset:write") && roleCan(s.role, p), actions };
+    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage" || p === "asset:write" || p === "grant:write" || p === "infrastructure:assess") && roleCan(s.role, p), actions };
   }, [state, actions]);
   const orgId = value?.org.id;
   const needsRegister = !!(state.live && value && !value.data.registerAsOf);

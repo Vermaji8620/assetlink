@@ -36,14 +36,14 @@ function numberValue(value: unknown, label: string, min: number, max: number) {
   return value;
 }
 
-function money(value: unknown, label: string, min = 0) {
+export function money(value: unknown, label: string, min = 0) {
   const amount = numberValue(value ?? 0, label, min, 1_000_000_000_000);
   const cents = Math.round(amount * 100);
   if (cents / 100 !== amount) throw invalidAsset(label + " must have no more than two decimal places.");
   return cents;
 }
 
-function dateValue(value: unknown, label: string) {
+export function dateValue(value: unknown, label: string) {
   const date = textValue(value, label, 10, 10);
   const parsed = new Date(date + "T00:00:00Z");
   if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -12,11 +12,11 @@ import { PageHeader, StatCard } from "@/components/layout/PageHeader";
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, Field, Input, Modal, Progress, Textarea } from "@/components/ui";
 import { ReviewBadge, useToast } from "@/components/feedback";
 import { ComparisonBars, ConditionChart } from "@/components/charts";
+import { useAssetRecord } from "@/hooks/useAssetRecord";
 import { RecordNotFound } from "@/features/system/SystemPages";
 import { infraStatus, intervalMonths } from "./infraUtils";
 import { assetValues, grossCost } from "@/lib/depreciation";
 import { latestPosted } from "@/lib/analytics";
-import { request } from "@/services/mockApi";
 import { cn, fmtDate, fmtUSD, monthIndex, todayISO } from "@/utils/format";
 
 const schema = z.object({
@@ -35,13 +35,18 @@ export function InfrastructureDetailPage() {
   const { data, org, can, actions } = useApp();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const asset = data.assets.find((a) => a.id === id && a.category === "Infrastructure");
-  const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
-  if (!asset) return <RecordNotFound kind="Infrastructure asset" back="/infrastructure" />;
+  const record = useAssetRecord(id);
+  const asset = record.asset;
+  const operation = useRef<{ input: string; id: string } | null>(null);
+  const { register, handleSubmit, reset, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
+  if (record.loading) return <p role="status">Loading infrastructure asset…</p>;
+  if (record.error) return <Alert tone="red">{record.error}</Alert>;
+  if (!asset || asset.category !== "Infrastructure") return <RecordNotFound kind="Infrastructure asset" back="/infrastructure" />;
 
-  const s = infraStatus(asset, data.assessments, todayISO());
+  const today = data.registerAsOf ?? todayISO();
+  const s = infraStatus(asset, data.assessments, today);
   const modified = asset.method === "Modified Approach";
-  const v = assetValues(asset, latestPosted(data));
+  const v = assetValues(asset, data.registerAsOf ?? latestPosted(data));
   const target = asset.targetCondition;
   const gap = s.latest && target ? s.latest.score - target : undefined;
 
@@ -54,9 +59,16 @@ export function InfrastructureDetailPage() {
   ] : [];
 
   const onSubmit = handleSubmit(async (f) => {
-    await request(() => actions.addAssessment({ assetId: asset.id, ...f, notes: f.notes ?? "" }));
-    toast.success("Condition assessment recorded", target && f.score < target ? `Score ${f.score} is below the target of ${target}. A compliance item was created.` : `Score ${f.score} saved to the assessment history.`);
-    setOpen(false);
+    const input = { assetId: asset.id, ...f, notes: f.notes ?? "" };
+    const signature = JSON.stringify(input);
+    if (operation.current?.input !== signature) operation.current = { input: signature, id: crypto.randomUUID() };
+    try {
+      await actions.addAssessment(input, operation.current.id);
+      toast.success("Condition assessment recorded", "Score " + f.score + " saved to the assessment history.");
+      setOpen(false);
+    } catch (error) {
+      setError("root", { message: error instanceof Error ? error.message : "Could not save the assessment." });
+    }
   });
 
   return (
@@ -65,7 +77,7 @@ export function InfrastructureDetailPage() {
         meta={<>{modified ? <Badge tone="blue">GASB 34 modified approach</Badge> : <Badge>Depreciation approach</Badge>}<ReviewBadge status={s.review} /></>}
         actions={<>
           <Button variant="secondary" icon={<ExternalLink className="h-4 w-4" />} href={`/assets/${asset.id}`}>Full asset record</Button>
-          {can("infrastructure:assess") && <Button icon={<ClipboardPlus className="h-4 w-4" />} onClick={() => { reset({ date: todayISO(), score: s.latest?.score ?? 75, assessor: "", method: s.latest?.method ?? "", preservationSpend: 0, estimatedPreservation: s.latest?.estimatedPreservation ?? 0, notes: "" }); setOpen(true); }}>Add Assessment</Button>}
+          {can("infrastructure:assess") && asset.status !== "Disposed" && asset.status !== "Draft" && <Button icon={<ClipboardPlus className="h-4 w-4" />} onClick={() => { operation.current = null; reset({ date: today, score: s.latest?.score ?? 75, assessor: "", method: s.latest?.method ?? "", preservationSpend: 0, estimatedPreservation: s.latest?.estimatedPreservation ?? 0, notes: "" }); setOpen(true); }}>Add Assessment</Button>}
         </>} />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
@@ -154,7 +166,8 @@ export function InfrastructureDetailPage() {
       <Modal open={open} onClose={() => setOpen(false)} title="Add Condition Assessment" description={`${asset.name} · ${modified && target ? `Target condition ${target}` : "Condition tracking"}`}
         footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button loading={isSubmitting} onClick={onSubmit}>Save assessment</Button></>}>
         <form className="grid gap-4 sm:grid-cols-2" onSubmit={onSubmit} noValidate>
-          <Field label="Assessment date" htmlFor="ca-date" error={errors.date?.message} required><Input id="ca-date" type="date" invalid={!!errors.date} {...register("date")} /></Field>
+          {errors.root?.message && <div className="sm:col-span-2"><Alert tone="red">{errors.root.message}</Alert></div>}
+          <Field label="Assessment date" htmlFor="ca-date" error={errors.date?.message} required><Input id="ca-date" type="date" min={asset.acquisitionDate} max={today} invalid={!!errors.date} {...register("date")} /></Field>
           <Field label="Condition score (0–100)" htmlFor="ca-score" error={errors.score?.message} required><Input id="ca-score" type="number" min={0} max={100} invalid={!!errors.score} {...register("score")} /></Field>
           <Field label="Assessor" htmlFor="ca-assessor" error={errors.assessor?.message} required className="sm:col-span-2"><Input id="ca-assessor" placeholder="Firm or staff engineer" invalid={!!errors.assessor} {...register("assessor")} /></Field>
           <Field label="Assessment method" htmlFor="ca-method" error={errors.method?.message} required className="sm:col-span-2"><Input id="ca-method" placeholder="e.g., Pavement Condition Index (PCI) survey" invalid={!!errors.method} {...register("method")} /></Field>
