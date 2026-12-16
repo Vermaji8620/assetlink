@@ -41,6 +41,8 @@ function Users_() {
   const [modal, setModal] = useState<{ mode: "invite" | "edit"; user?: User } | null>(null);
   const [toggle, setToggle] = useState<User | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [previewInvite, setPreviewInvite] = useState<{ url: string; orgId: string } | null>(null);
+  const previewInviteUrl = previewInvite?.orgId === org.id ? previewInvite.url : undefined;
   const users = state.users.filter((u) => u.orgIds.includes(org.id));
   const shown = users.filter((u) => (!q || `${u.firstName} ${u.lastName} ${u.email}`.toLowerCase().includes(q.toLowerCase())) && (!roleF || u.role === roleF) && (!statusF || u.status === statusF));
   const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
@@ -54,7 +56,8 @@ function Users_() {
     if (modal?.mode === "invite") {
       const res = await request(() => actions.inviteUser(v));
       if (!res.ok) return setFormErr(res.error ?? "Unable to invite user.");
-      if (res.emailDelivered === false) toast.warning("Invitation saved", "Email delivery failed. Use Resend invitation to try again.");
+      if (res.previewInviteUrl) setPreviewInvite({ url: res.previewInviteUrl, orgId: org.id });
+      else if (res.emailDelivered === false) toast.warning("Invitation saved", "Email delivery failed. Use Resend invitation to try again.");
       else toast.success("Invitation created", `${v.firstName} ${v.lastName} was invited as ${v.role}.`);
     } else if (modal?.user) {
       try { await actions.updateUser(modal.user.id, v); } catch (error) { return setFormErr(error instanceof Error ? error.message : "Unable to update member."); }
@@ -86,7 +89,16 @@ function Users_() {
               <>
                 <MenuItem icon={<Pencil className="h-4 w-4" />} onClick={() => { close(); open("edit", u); }}>Edit user</MenuItem>
                 {u.status === "Invited" && (state.live
-                  ? <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => { close(); try { await actions.resendInvitation(u.id); toast.success("Invitation resent"); } catch (error) { toast.error("Could not resend invitation", error instanceof Error ? error.message : undefined); } }}>Resend invitation</MenuItem>
+                  ? <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => {
+                    close();
+                    try {
+                      const result = await actions.resendInvitation(u.id);
+                      if (result.previewInviteUrl) setPreviewInvite({ url: result.previewInviteUrl, orgId: org.id });
+                      else toast.success("Invitation resent");
+                    } catch (error) {
+                      toast.error("Could not resend invitation", error instanceof Error ? error.message : undefined);
+                    }
+                  }}>Resend invitation</MenuItem>
                   : <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => { close(); await actions.updateUser(u.id, { status: "Active", lastActive: new Date().toISOString() }); toast.success("Invitation marked as accepted"); }}>Mark as accepted</MenuItem>)}
                 {u.id !== me.id && u.status !== "Invited" && <MenuItem danger={u.status === "Active"} icon={u.status === "Active" ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />} onClick={() => { close(); setToggle(u); }}>{u.status === "Active" ? "Deactivate" : "Activate"}</MenuItem>}
               </>
@@ -95,7 +107,7 @@ function Users_() {
         </div>
       );
     } },
-  ], [me.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [me.id, org.id, state.live]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-6">
@@ -136,6 +148,21 @@ function Users_() {
           <Field label="Department" htmlFor="u-dept" error={errors.department?.message} required><Input id="u-dept" list="u-depts" invalid={!!errors.department} {...register("department")} /><datalist id="u-depts">{["Finance", ...org.departments].map((d) => <option key={d} value={d} />)}</datalist></Field>
           <Field label="Job title" htmlFor="u-title" error={errors.title?.message} required className="sm:col-span-2"><Input id="u-title" invalid={!!errors.title} {...register("title")} /></Field>
         </form>
+      </Modal>
+      <Modal open={!!previewInviteUrl} onClose={() => setPreviewInvite(null)} title="Test invitation link"
+        description="Open this link in a separate browser session as the test invitee."
+        footer={<><Button variant="secondary" onClick={() => setPreviewInvite(null)}>Done</Button><Button onClick={async () => {
+          if (!previewInviteUrl) return;
+          try {
+            await navigator.clipboard.writeText(previewInviteUrl);
+            toast.success("Invitation link copied");
+          } catch {
+            toast.error("Could not copy automatically", "Select and copy the link from the field.");
+          }
+        }}>Copy link</Button></>}>
+        <Field label="Invitation link" htmlFor="preview-invite-link">
+          <Input id="preview-invite-link" readOnly value={previewInviteUrl ?? ""} onFocus={(event) => event.currentTarget.select()} />
+        </Field>
       </Modal>
       <ConfirmDialog open={!!toggle} onClose={() => setToggle(null)} tone={toggle?.status === "Active" ? "danger" : "primary"}
         title={toggle?.status === "Active" ? "Deactivate user?" : "Activate user?"} confirmLabel={toggle?.status === "Active" ? "Deactivate" : "Activate"}

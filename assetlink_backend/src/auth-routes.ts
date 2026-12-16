@@ -303,8 +303,24 @@ authRouter.post("/me/change-password", action(async (db, req, res) => {
   res.json(await workspace(db, updated, renewed));
 }, 20));
 
-async function inviteLink(db: Db, member: Member) {
+function canCopyPreviewInvitation(actor: Member, email: string) {
+  if (actor.role !== ROLES[0] || email !== process.env.PREVIEW_INVITE_EMAIL?.trim().toLowerCase()) return false;
+  if (process.env.VERCEL || process.env.VERCEL_ENV) {
+    return process.env.VERCEL === "1" && process.env.VERCEL_ENV === "preview"
+      && process.env.PREVIEW_INVITE_LINKS === "1";
+  }
+  if (process.env.NODE_ENV === "production" || process.env.LOCAL_INVITE_LINKS !== "1") return false;
+  const origin = new URL(appOrigin());
+  return origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
+}
+
+async function inviteLink(db: Db, member: Member, copyInPreview: boolean) {
   const raw = await issueLink(db, "invite", member._id, 7 * 24 * 60);
+  if (copyInPreview) {
+    const url = new URL("/accept-invitation", appOrigin());
+    url.hash = new URLSearchParams({ token: raw }).toString();
+    return url.href;
+  }
   await sendLink(member.email, "/accept-invitation", raw, "Join your team on AssetLink");
 }
 
@@ -314,7 +330,6 @@ authRouter.get("/members", action(async (db, req, res) => {
 }));
 
 authRouter.post("/invitations", action(async (db, req, res) => {
-  requireMail();
   const { account, session, member: actor } = await manager(db, req);
   const input = body(req.body);
   const membership: Member = {
@@ -322,15 +337,21 @@ authRouter.post("/invitations", action(async (db, req, res) => {
     department: field(input, "department"), title: field(input, "title", 2), role: choice(input, "role", ROLES), status: "Invited",
   };
   if (membership.role === ROLES[0] && actor.role !== ROLES[0]) throw new AuthError(403, "FORBIDDEN", "Only administrators can invite another administrator.");
+  const copyInPreview = canCopyPreviewInvitation(actor, membership.email);
+  if (!copyInPreview) requireMail();
   try { await members(db).insertOne(membership); }
   catch (error) { if (duplicate(error)) throw conflict("This email already has a membership or invitation in this workspace."); throw error; }
   let emailDelivered = true;
-  try { await inviteLink(db, membership); }
+  let previewInviteUrl: string | undefined;
+  try {
+    previewInviteUrl = await inviteLink(db, membership, copyInPreview);
+    if (previewInviteUrl) emailDelivered = false;
+  }
   catch (error) {
     if (!(error instanceof AuthError) || error.code !== "EMAIL_UNAVAILABLE") throw error;
     emailDelivered = false;
   }
-  res.status(201).json({ ...(await workspace(db, account, session)), emailDelivered });
+  res.status(201).json({ ...(await workspace(db, account, session)), emailDelivered, previewInviteUrl });
 }, 30));
 
 authRouter.post("/invitations/:id/resend", action(async (db, req, res) => {
@@ -339,7 +360,9 @@ authRouter.post("/invitations/:id/resend", action(async (db, req, res) => {
   if (!invite) throw new AuthError(404, "NOT_FOUND", "Invitation not found.");
   if (invite.role === ROLES[0] && actor.role !== ROLES[0]) throw new AuthError(403, "FORBIDDEN", "Only administrators can resend this invitation.");
   await limit(db, "invitation-resend", invite._id, 3, 15);
-  await inviteLink(db, invite);
+  const copyInPreview = canCopyPreviewInvitation(actor, invite.email);
+  const previewInviteUrl = await inviteLink(db, invite, copyInPreview);
+  if (previewInviteUrl) return res.json({ previewInviteUrl });
   accepted(res);
 }));
 
