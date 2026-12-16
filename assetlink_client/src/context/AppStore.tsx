@@ -9,6 +9,7 @@ import { buildGovData, buildNpData, DEMO_EMAIL, DEMO_PASSWORD, emptyOrgData, GOV
 import { accumulatedAt, depreciableBase, grossCost, isDepreciable, monthsInService, onBooks, postedAccumulated, toCalc } from "@/lib/depreciation";
 import { availableFiscalYears, fyOf, latestPosted } from "@/lib/analytics";
 import { can as roleCan, type Permission } from "@/lib/permissions";
+import { commitCsv, fetchRegister, type CsvAssetRow } from "@/services/assetApi";
 import { AccountApiError, accountApi, type AccountWorkspace } from "@/services/accountApi";
 import { addMonthsEnd, fmtUSD, monthLabel, nowISO, parseDate, todayISO } from "@/utils/format";
 
@@ -153,6 +154,27 @@ function createActions(set: SetState, get: () => AppState) {
   };
   const setAsset = (d: OrgData, id: string, fn: (a: Asset) => Asset): OrgData => ({ ...d, assets: d.assets.map((a) => (a.id === id ? fn(a) : a)) });
 
+  let latestActivityRequest = 0;
+  function updateRegister(active: Session, assets: Asset[]) {
+    const sameWorkspace = () => get().session?.orgId === active.orgId && get().session?.userId === active.userId;
+    if (!sameWorkspace()) return;
+    set((state) => {
+      const current = state.orgs[active.orgId];
+      const updated = new Map(current.assets.map((asset) => [asset.id, asset]));
+      for (const asset of assets) {
+        const previous = updated.get(asset.id);
+        if (!previous || previous.updatedAt <= asset.updatedAt) updated.set(asset.id, asset);
+      }
+      return { ...state, orgs: { ...state.orgs, [active.orgId]: { ...current, assets: [...updated.values()] } } };
+    });
+    // The successful write is already reflected above. Refresh its related activity independently.
+    const request = ++latestActivityRequest;
+    void accountApi<AuditEntry[]>("/assets/activity", undefined, "GET", active.orgId).then((audit) => {
+      if (!sameWorkspace() || request !== latestActivityRequest) return;
+      set((state) => ({ ...state, orgs: { ...state.orgs, [active.orgId]: { ...state.orgs[active.orgId], audit } } }));
+    }).catch(() => {});
+  }
+
   const message = (error: unknown) => error instanceof Error ? error.message : "The request failed.";
   async function loadAccount(path: string, input: object, method?: string, orgId?: string) {
     const snapshot = await accountApi<AccountWorkspace>(path, input, method, orgId);
@@ -229,7 +251,28 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Assets ----------------
-    saveAsset(input: Asset, isNew: boolean) {
+    async loadRegister(signal?: AbortSignal) {
+      const active = get().session;
+      if (!active || !get().live) return;
+      const register = await fetchRegister(active.orgId, signal);
+      if (!signal?.aborted && get().session === active) {
+        set((state) => ({ ...state, orgs: { ...state.orgs, [active.orgId]: { ...state.orgs[active.orgId], ...register } } }));
+      }
+    },
+    async importAssets(rows: CsvAssetRow[], operationId: string) {
+      const active = session();
+      const outcome = await commitCsv(active.orgId, rows, operationId);
+      updateRegister(active, outcome.assets);
+      return outcome;
+    },
+    async saveAsset(input: Asset, isNew: boolean, operationId?: string) {
+      if (get().live) {
+        const active = session();
+        const path = isNew ? "/assets" : "/assets/" + encodeURIComponent(input.id);
+        const asset = await accountApi<Asset>(path, { ...input, operationId }, isNew ? "POST" : "PATCH", active.orgId);
+        updateRegister(active, [asset]);
+        return asset.id;
+      }
       mutateOrg((d) => {
         if (isNew) {
           const asset: Asset = {
@@ -267,6 +310,7 @@ function createActions(set: SetState, get: () => AppState) {
         next = audit(next, { action: "Updated", recordType: "Asset", recordId: input.id, department: input.department, description: `Updated ${input.name}${configChanged ? " (depreciation configuration)" : ""}`, changes });
         return next;
       });
+      return input.id;
     },
     addAssetDocuments(assetId: string, docs: AssetDocument[]) {
       mutateOrg((d) => {
@@ -283,7 +327,13 @@ function createActions(set: SetState, get: () => AppState) {
         return audit(next, { action: "Deleted", recordType: "Asset", recordId: assetId, department: a.department, description: `Removed document from ${a.name}`, changes: [{ field: "Document", from: doc?.name ?? "", to: "—" }] });
       });
     },
-    reviewImpairment(assetId: string, indicators: string[], note: string) {
+    async reviewImpairment(assetId: string, indicators: string[], note: string) {
+      if (get().live) {
+        const active = session();
+        const asset = await accountApi<Asset>("/assets/" + encodeURIComponent(assetId) + "/impairment-reviews", { indicators, note }, "POST", active.orgId);
+        updateRegister(active, [asset]);
+        return;
+      }
       mutateOrg((d) => {
         const a = d.assets.find((x) => x.id === assetId)!;
         const flagged = indicators.length > 0;
@@ -548,7 +598,11 @@ function createActions(set: SetState, get: () => AppState) {
 }
 
 function applyAccount(state: AppState, snapshot: AccountWorkspace): AppState {
-  const orgs = Object.fromEntries(snapshot.organizations.map((org) => [org.id, emptyOrgData(org)]));
+  const sameUser = state.live && state.session?.userId === snapshot.user.id;
+  const orgs = Object.fromEntries(snapshot.organizations.map((org) => {
+    const current = sameUser && snapshot.session.orgId === state.session?.orgId && state.session?.orgId === org.id ? state.orgs[org.id] : undefined;
+    return [org.id, current ? { ...current, org } : emptyOrgData(org)];
+  }));
   const users = [snapshot.user, ...snapshot.members.filter((member) => member.id !== snapshot.user.id)];
   return {
     ...state, authUnavailable: false, live: true, session: snapshot.session,
@@ -630,9 +684,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const user = state.users.find((u) => u.id === s.userId);
     if (!data || !user) return null;
     const years = availableFiscalYears(data);
-    const fy = state.fiscalYear[s.orgId] && years.includes(state.fiscalYear[s.orgId]) ? state.fiscalYear[s.orgId] : fyOf(latestPosted(data), data.org.fiscalYearStartMonth);
-    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage") && roleCan(s.role, p), actions };
+    const fy = state.fiscalYear[s.orgId] && years.includes(state.fiscalYear[s.orgId]) ? state.fiscalYear[s.orgId] : fyOf(data.registerAsOf ?? latestPosted(data), data.org.fiscalYearStartMonth);
+    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage" || p === "asset:write") && roleCan(s.role, p), actions };
   }, [state, actions]);
+  const orgId = value?.org.id;
+  const needsRegister = !!(state.live && value && !value.data.registerAsOf);
+  const [registerError, setRegisterError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!needsRegister) return;
+    const controller = new AbortController();
+    setRegisterError("");
+    void actions.loadRegister(controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) setRegisterError(error instanceof Error ? error.message : "Could not load assets.");
+    });
+    return () => controller.abort();
+  }, [actions, needsRegister, orgId, retry]);
+  if (needsRegister) return (
+    <main className="mx-auto max-w-lg p-8" aria-live="polite">
+      {registerError ? <>
+        <p>{registerError}</p>
+        <button type="button" className="mt-4 font-medium text-brand-600" onClick={() => setRetry(attempt => attempt + 1)}>Retry loading workspace</button>
+      </> : <p>Loading the asset register…</p>}
+    </main>
+  );
   if (!value) return null;
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

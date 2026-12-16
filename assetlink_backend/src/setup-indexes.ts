@@ -15,6 +15,12 @@ try {
   ]);
   await database.collection("sessions").createIndex({ userId: 1 }, { name: "user_sessions" });
   await database.collection("authRateLimits").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "expires_at_ttl" });
+  await database.collection("assets").createIndexes([
+    { key: { orgId: 1, id: 1 }, name: "workspace_asset_id", unique: true },
+    { key: { orgId: 1, _id: 1 }, name: "workspace_asset_cursor" },
+    { key: { orgId: 1, department: 1 }, name: "workspace_asset_department" },
+  ]);
+  await database.collection("assetEvents").createIndex({ orgId: 1, timestamp: -1 }, { name: "workspace_asset_activity" });
   console.info("AssetLink database indexes are ready");
 } catch (error) {
   console.error("AssetLink database index setup failed", {

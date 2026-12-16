@@ -26,3 +26,9 @@ Use a MongoDB replica set or Atlas cluster for the account transactions. Run the
 Set `APP_ORIGIN` on the backend to the exact client HTTPS origin for the corresponding environment. Use the stable client preview alias for Preview. Set `RESEND_API_KEY` and `AUTH_EMAIL_FROM` to credentials and a sender authorized in Resend. Verification, reset and invitation links always use the configured client origin.
 
 For local development, start the client at `http://localhost:3000` or set `APP_ORIGIN` to the exact local address in use. Keep preview and production MongoDB databases and credentials separate.
+
+## Asset register
+
+Run the updated `npm run db:setup` against each environment before deploying Phase 3. The register, dashboard and search read the active workspace’s MongoDB assets. Asset creation assigns an ID using the acquisition year.
+
+Preview and import use the nine-column template available in AssetLink. Imports accept up to 100 rows and skip invalid rows. A retry of the same submission returns the original import result.

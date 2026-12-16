@@ -14,10 +14,10 @@ export class AccountApiError extends Error {
   }
 }
 
-export async function accountApi<T>(path: string, data?: object, method = data ? "POST" : "GET", orgId?: string): Promise<T> {
+export async function accountApi<T>(path: string, data?: object, method = data ? "POST" : "GET", orgId?: string, signal?: AbortSignal): Promise<T> {
   try {
     const response = await fetch("/api/v1" + path, {
-      method, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(20000),
+      method, credentials: "same-origin", cache: "no-store", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
       headers: {
         ...(data ? { "Content-Type": "application/json" } : {}),
         ...(orgId ? { "X-AssetLink-Workspace": orgId } : {}),

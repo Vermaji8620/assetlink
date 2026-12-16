@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import express, { type ErrorRequestHandler } from "express";
+import { assetRouter } from "./asset-routes.ts";
 import { authRouter } from "./auth-routes.ts";
 import { AuthError } from "./auth-security.ts";
 import { getDatabase } from "./database.ts";
@@ -32,6 +33,7 @@ app.get("/api/v1/health", async (_request, response) => {
   }
 });
 
+app.use("/api/v1", assetRouter);
 app.use("/api/v1", express.json({ limit: "16kb" }), authRouter);
 
 app.use("/api/v1", (_request, response) => {

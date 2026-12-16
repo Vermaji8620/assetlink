@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -12,11 +12,11 @@ import { Alert, Button, Card, Field, Input, Select, Switch, Textarea } from "@/c
 import { FileDrop } from "@/components/forms/FileDrop";
 import { useToast } from "@/components/feedback";
 import { RecordNotFound, RequirePermission } from "@/features/system/SystemPages";
+import { useAssetRecord } from "@/hooks/useAssetRecord";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { annualSchedule, isDepreciable } from "@/lib/depreciation";
 import { CATEGORIES } from "@/lib/analytics";
 import { nextAssetId } from "@/lib/ids";
-import { request, LATENCY } from "@/services/mockApi";
 import { fmtUSD, parseDate, todayISO } from "@/utils/format";
 import type { Asset, AssetDocument, DepreciationMethod } from "@/types";
 
@@ -26,7 +26,7 @@ const num = (min = 0) => z.coerce.number({ error: "Enter a number" }).min(min, `
 const schema = z
   .object({
     name: z.string().trim().min(3, "Enter an asset name (at least 3 characters)"),
-    id: z.string().trim().regex(/^[A-Z]{2,4}-\d{4}-\d{3}$/, "Use the format AST-2026-001"),
+    id: z.string().trim().regex(/^[A-Z]{2,4}-\d{4}-\d{3,}$/, "Use the format AST-2026-001"),
     description: z.string().optional(),
     category: z.enum(["Infrastructure", "Buildings and Facilities", "Vehicles", "Machinery and Equipment", "Technology Assets", "Land"]),
     department: z.string().min(1, "Select a department"),
@@ -89,18 +89,21 @@ export function AssetFormPage() {
 }
 export function AssetEditPage() {
   const { id } = useParams<{ id: string }>();
-  const { data } = useApp();
-  const asset = data.assets.find((a) => a.id === id);
+  const { asset, loading, error } = useAssetRecord(id);
+  if (loading) return <p role="status">Loading asset…</p>;
+  if (error) return <Alert tone="red">{error}</Alert>;
   if (!asset) return <RecordNotFound kind="Asset" back="/assets" />;
-  return <RequirePermission perm="asset:write"><AssetForm existing={asset} /></RequirePermission>;
+  return <RequirePermission perm="asset:write"><AssetForm key={asset.id} existing={asset} /></RequirePermission>;
 }
 
 function AssetForm({ existing }: { existing?: Asset }) {
-  const { data, org, user, actions } = useApp();
+  const { data, org, user, actions, state } = useApp();
   const router = useRouter();
   const toast = useToast();
   const [docs, setDocs] = useState<AssetDocument[]>(existing?.documents ?? []);
   const [saving, setSaving] = useState<"draft" | "save" | null>(null);
+  const originalRevision = useRef(existing?.updatedAt);
+  const operation = useRef<{ signature: string; id: string } | null>(null);
   const isNew = !existing;
   const defaultId = useMemo(() => existing?.id ?? nextAssetId(data, new Date().getFullYear()), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -114,9 +117,9 @@ function AssetForm({ existing }: { existing?: Asset }) {
           decliningRate: existing.decliningRate ?? 2, targetCondition: existing.targetCondition ?? "", infraType: existing.infraType ?? "", network: existing.network ?? "", subsystem: existing.subsystem ?? "",
         }
       : {
-          id: defaultId, name: "", description: "", category: "Machinery and Equipment", department: org.departments[0] ?? "", location: "", responsible: `${user.firstName} ${user.lastName}`,
+          id: defaultId, name: "", description: "", category: state.live ? org.categories[0] ?? "Machinery and Equipment" : "Machinery and Equipment", department: org.departments[0] ?? "", location: "", responsible: `${user.firstName} ${user.lastName}`,
           serialNumber: "", condition: "Excellent", acquisitionDate: todayISO(), inServiceDate: todayISO(), acquisitionCost: "" as unknown as number, additionalCosts: 0, salvageValue: 0,
-          usefulLifeYears: "", method: org.defaultMethod, decliningRate: 2, totalUnits: "", unitsUsed: "", fundingSource: "General Fund", grantFunded: false, grantId: "", grantAmount: "",
+          usefulLifeYears: "", method: state.live && org.defaultMethod === "Modified Approach" && (org.framework !== "GASB 34" || org.categories[0] !== "Infrastructure") ? "Straight-Line" : org.defaultMethod, decliningRate: 2, totalUnits: "", unitsUsed: "", fundingSource: "General Fund", grantFunded: false, grantId: "", grantAmount: "",
           restrictions: "", dispositionRequirements: "", infraType: "", network: "", subsystem: "", targetCondition: "",
         },
   });
@@ -154,6 +157,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
     infraType: f.category === "Infrastructure" ? (f.infraType as Asset["infraType"]) || undefined : undefined,
     network: f.category === "Infrastructure" ? f.network : undefined, subsystem: f.category === "Infrastructure" ? f.subsystem : undefined,
     targetCondition: f.method === "Modified Approach" ? Number(f.targetCondition) || undefined : undefined,
+    updatedAt: originalRevision.current ?? "",
     documents: docs,
   });
 
@@ -162,21 +166,40 @@ function AssetForm({ existing }: { existing?: Asset }) {
     const first = Object.keys(e)[0];
     document.getElementById(`a-${first}`)?.focus();
   };
+  function save(input: Asset) {
+    if (!state.live || !isNew) return actions.saveAsset(input, isNew);
+    const signature = JSON.stringify(input);
+    if (operation.current?.signature !== signature) operation.current = { signature, id: crypto.randomUUID() };
+    return actions.saveAsset(input, true, operation.current.id);
+  }
+
   const submit = handleSubmit(async (f) => {
-    if (isNew && data.assets.some((a) => a.id === f.id)) { toast.error("Asset ID already exists", "Choose a different Asset ID."); return; }
+    if (saving) return;
+    if (!state.live && isNew && data.assets.some((a) => a.id === f.id)) { toast.error("Asset ID already exists", "Choose a different Asset ID."); return; }
     setSaving("save");
     const status = existing ? (existing.status === "Draft" ? "Active" : existing.status) : "Active";
-    await request(() => actions.saveAsset(toAsset(f, status), isNew), LATENCY.normal);
-    toast.success(isNew ? "Asset registered" : "Changes saved", isNew ? `${f.name} (${f.id}) was added to the Asset Register.` : `${f.name} was updated.`);
-    router.push(f.category === "Infrastructure" ? `/infrastructure/${f.id}` : `/assets/${f.id}`);
+    try {
+      const id = await save(toAsset(f, status));
+      toast.success(isNew ? "Asset registered" : "Changes saved", f.name + " (" + id + ")");
+      router.push(f.category === "Infrastructure" && !state.live ? "/infrastructure/" + id : "/assets/" + id);
+    } catch (error) {
+      toast.error("Could not save asset", error instanceof Error ? error.message : undefined);
+      setSaving(null);
+    }
   }, onInvalid);
   const saveDraft = async () => {
+    if (saving) return;
     const f = getValues() as unknown as FormValues;
     if (!f.name || f.name.trim().length < 3) { toast.error("Add an asset name", "A draft needs at least a name."); document.getElementById("a-name")?.focus(); return; }
     setSaving("draft");
-    await request(() => actions.saveAsset(toAsset(f, existing?.status && existing.status !== "Draft" ? existing.status : "Draft"), isNew), LATENCY.normal);
-    toast.success("Draft saved", "You can finish registering this asset later from the Under Review tab.");
-    router.push("/assets");
+    try {
+      await save(toAsset(f, "Draft"));
+      toast.success("Draft saved", "You can finish registering this asset later from the Under Review tab.");
+      router.push("/assets");
+    } catch (error) {
+      toast.error("Could not save draft", error instanceof Error ? error.message : undefined);
+      setSaving(null);
+    }
   };
 
   const err = (k: keyof FormValues) => (errors as Record<string, { message?: string } | undefined>)[k]?.message;
@@ -194,7 +217,8 @@ function AssetForm({ existing }: { existing?: Asset }) {
         <div className="space-y-6">
           <Section title="General Information">
             <Field label="Asset name" htmlFor="a-name" error={err("name")} required><Input id="a-name" invalid={!!errors.name} placeholder="e.g., Public Works Excavator" {...register("name")} /></Field>
-            <Field label="Asset ID" htmlFor="a-id" error={err("id")} required hint="Auto-generated; editable for new assets."><Input id="a-id" invalid={!!errors.id} readOnly={!isNew} {...register("id")} /></Field>
+            {state.live && isNew ? <Field label="Asset ID" htmlFor="a-assigned-id"><Input id="a-assigned-id" value="Assigned on save" readOnly /></Field> :
+              <Field label="Asset ID" htmlFor="a-id" error={err("id")} required><Input id="a-id" invalid={!!errors.id} readOnly={!isNew} {...register("id")} /></Field>}
             <Field label="Description" htmlFor="a-description" className="sm:col-span-2"><Textarea id="a-description" rows={3} {...register("description")} /></Field>
             <Field label="Asset category" htmlFor="a-category" required><Select id="a-category" {...register("category")}>{CATEGORIES.filter((c) => org.categories.includes(c) || c === v.category).map((c) => <option key={c}>{c}</option>)}</Select></Field>
             <Field label="Department" htmlFor="a-department" error={err("department")} required><Select id="a-department" invalid={!!errors.department} {...register("department")}>{org.departments.map((d) => <option key={d}>{d}</option>)}</Select></Field>
@@ -216,7 +240,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
             <Field label="In-service date" htmlFor="a-inServiceDate" error={err("inServiceDate")} required hint="Depreciation begins in this month."><Input id="a-inServiceDate" type="date" invalid={!!errors.inServiceDate} {...register("inServiceDate")} /></Field>
             <Field label="Acquisition cost" htmlFor="a-acquisitionCost" error={err("acquisitionCost")} required><Input id="a-acquisitionCost" prefix="$" type="number" min={0} step="0.01" invalid={!!errors.acquisitionCost} {...register("acquisitionCost")} /></Field>
             <Field label="Capitalizable additional costs" htmlFor="a-additionalCosts" error={err("additionalCosts")} hint="Freight, installation, site preparation."><Input id="a-additionalCosts" prefix="$" type="number" min={0} step="0.01" {...register("additionalCosts")} /></Field>
-            <Field label="Funding source" htmlFor="a-fundingSource"><Select id="a-fundingSource" {...register("fundingSource")}>{["General Fund", "Capital Projects Fund", "Enterprise Fund", "Donation", "Grant"].map((c) => <option key={c}>{c}</option>)}</Select></Field>
+            <Field label="Funding source" htmlFor="a-fundingSource"><Select id="a-fundingSource" {...register("fundingSource")}>{["General Fund", "Capital Projects Fund", "Enterprise Fund", "Donation", ...(!state.live ? ["Grant"] : [])].map((c) => <option key={c}>{c}</option>)}</Select></Field>
             {preview.belowThreshold && <div className="sm:col-span-2"><Alert tone="amber">Total cost is below the {fmtUSD(org.capitalizationThreshold)} capitalization threshold. Items below the threshold are usually expensed rather than capitalized.</Alert></div>}
           </Section>
 
@@ -252,6 +276,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
             {v.method === "Non-Depreciable" && <div className="sm:col-span-2"><Alert tone="blue">Non-depreciable assets such as land are carried at historical cost and excluded from depreciation runs.</Alert></div>}
           </Section>
 
+          {!state.live && <>
           <Section title="Grant Information">
             <div className="sm:col-span-2"><Switch label="Grant-funded asset" description="Link this asset to a grant to track restrictions and disposition requirements." checked={v.grantFunded} onChange={(x) => setValue("grantFunded", x, { shouldDirty: true })} /></div>
             {v.grantFunded && (
@@ -276,6 +301,7 @@ function AssetForm({ existing }: { existing?: Asset }) {
             <p className="text-[13px] text-ink-500 mt-0.5">Purchase invoices, photographs, acquisition agreements, inspection reports and grant documents.</p>
             <div className="mt-5"><FileDrop value={docs} onChange={setDocs} uploadedBy={`${user.firstName} ${user.lastName}`} /></div>
           </Card>
+          </>}
         </div>
 
         <aside className="space-y-4 xl:sticky xl:top-24 h-fit">

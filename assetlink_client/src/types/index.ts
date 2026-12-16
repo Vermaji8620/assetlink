@@ -248,6 +248,7 @@ export interface GeneratedReport {
 }
 
 export interface OrgData {
+  registerAsOf?: string;
   org: Organization;
   assets: Asset[];
   assessments: ConditionAssessment[];

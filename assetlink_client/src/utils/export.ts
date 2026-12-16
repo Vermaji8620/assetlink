@@ -16,8 +16,11 @@ export function downloadBlob(content: BlobPart, filename: string, type: string) 
 }
 
 const esc = (v: unknown) => {
-  const s = v === null || v === undefined ? "" : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const raw = v === null || v === undefined ? "" : String(v);
+  const formula = typeof v === "string" && /^[\s\uFEFF]*[=+@－＋＝＠-]/u.test(raw)
+    && !/^[+-]?\d+(?:\.\d+)?$/.test(raw);
+  const s = formula ? "\t" + raw : raw;
+  return formula || /[";,\r\n\t]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
 export function toCSV(headers: string[], rows: (string | number | null | undefined)[][]) {

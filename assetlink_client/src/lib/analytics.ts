@@ -44,12 +44,12 @@ export const openPeriod = (data: OrgData) => addMonthsEnd(latestPosted(data), 1)
 /** Fiscal years with posted activity, newest first. The default is the year containing the latest posted period. */
 export function availableFiscalYears(data: OrgData) {
   const sm = data.org.fiscalYearStartMonth;
-  const cur = fyOf(latestPosted(data), sm);
+  const cur = fyOf(data.registerAsOf ?? latestPosted(data), sm);
   return [cur, cur - 1, cur - 2];
 }
 
 /** Reporting "as of" date for a fiscal year: FY end or the latest posted period, whichever is earlier. */
-export const asOfFor = (data: OrgData, fy: number) => minDate(fyEnd(fy, data.org.fiscalYearStartMonth), latestPosted(data));
+export const asOfFor = (data: OrgData, fy: number) => minDate(fyEnd(fy, data.org.fiscalYearStartMonth), data.registerAsOf ?? latestPosted(data));
 
 export function totals(assets: Asset[], asOf: string) {
   let gross = 0, accumulated = 0, count = 0, grantFunded = 0, depreciable = 0;

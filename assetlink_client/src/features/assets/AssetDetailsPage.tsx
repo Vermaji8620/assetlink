@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, Archive, Calculator, Download, FilePlus2, FileText, HandCoins, Pencil, ScanSearch, Trash2, Activity } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
+import { useAssetRecord } from "@/hooks/useAssetRecord";
 import { useReporting } from "@/hooks/useMetrics";
 import { PageHeader, StatCard } from "@/components/layout/PageHeader";
 import { Alert, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, KeyValue, Modal, Progress, Tabs, Textarea } from "@/components/ui";
@@ -30,7 +31,7 @@ const INDICATORS = [
 
 export function AssetDetailsPage() {
   const { id } = useParams<{ id: string }>();
-  const { data, org, can, actions, user } = useApp();
+  const { data, org, can, actions, user, state } = useApp();
   const r = useReporting();
   const router = useRouter();
   const toast = useToast();
@@ -45,18 +46,20 @@ export function AssetDetailsPage() {
   const [removeDoc, setRemoveDoc] = useState<AssetDocument | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const asset = data.assets.find((a) => a.id === id);
+  const { asset, loading, error } = useAssetRecord(id);
   const schedule = useMemo(() => (asset ? annualSchedule(asset, org.fiscalYearStartMonth) : []), [asset, org.fiscalYearStartMonth]);
+  if (loading) return <p role="status">Loading asset…</p>;
+  if (error) return <Alert tone="red">{error}</Alert>;
   if (!asset) return <RecordNotFound kind="Asset" back="/assets" />;
 
-  const asOf = asset.status === "Disposed" && asset.disposal ? asset.disposal.date : r.posted;
+  const asOf = asset.status === "Disposed" && asset.disposal ? asset.disposal.date : state.live ? r.asOf : r.posted;
   const v = assetValues(asset, asOf);
   const grant = data.grants.find((g) => g.id === asset.grantId);
   const history = data.audit.filter((a) => a.recordId === asset.id || a.description.includes(asset.name));
   const disposition = data.dispositions.find((d) => d.assetId === asset.id);
   const depreciable = isDepreciable(asset.method);
   const lifePct = depreciable && asset.usefulLifeYears && v.remainingMonths !== null ? 100 - (v.remainingMonths / (asset.usefulLifeYears * 12)) * 100 : 0;
-  const pending = depreciable && (!asset.usefulLifeYears || asset.depreciatedThrough < r.posted);
+  const pending = depreciable && asset.status !== "Draft" && (!asset.usefulLifeYears || asset.depreciatedThrough < (data.registerAsOf ?? r.posted));
 
   const downloadSummary = () => {
     const doc = buildPdf({
@@ -90,8 +93,8 @@ export function AssetDetailsPage() {
         </>}
         actions={<>
           <Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={downloadSummary}>Download Summary</Button>
-          {can("asset:write") && asset.status !== "Disposed" && <Button variant="secondary" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button>}
-          {can("asset:write") && asset.status !== "Disposed" && <Button variant="secondary" icon={<ScanSearch className="h-4 w-4" />} onClick={() => { setChecked([]); setImpNote(""); setImpOpen(true); }}>Review Impairment</Button>}
+          {!state.live && can("asset:write") && asset.status !== "Disposed" && <Button variant="secondary" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button>}
+          {can("asset:write") && asset.status !== "Disposed" && (!state.live || asset.status !== "Draft") && <Button variant="secondary" icon={<ScanSearch className="h-4 w-4" />} onClick={() => { setChecked([]); setImpNote(""); setImpOpen(true); }}>Review Impairment</Button>}
           {can("disposition:request") && asset.status !== "Disposed" && asset.status !== "Pending Disposition" && <Button variant="secondary" icon={<Archive className="h-4 w-4" />} onClick={startDisposition}>Initiate Disposition</Button>}
           {can("asset:write") && asset.status !== "Disposed" && <Button icon={<Pencil className="h-4 w-4" />} href={`/assets/${asset.id}/edit`}>Edit Asset</Button>}
         </>}
@@ -190,11 +193,11 @@ export function AssetDetailsPage() {
                   <li key={d.id} className="flex items-center gap-3 px-4 py-3">
                     <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600"><FileText className="h-4 w-4" /></span>
                     <div className="min-w-0 flex-1"><div className="truncate text-[13.5px] font-medium text-ink-900">{d.name}</div><div className="text-[12px] text-ink-500">{d.kind} · {fmtBytes(d.size)} · {d.uploadedBy} · {fmtDate(d.uploadedAt)}</div></div>
-                    {can("asset:write") && asset.status !== "Disposed" && <button aria-label={`Remove ${d.name}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-danger-50 hover:text-danger-600" onClick={() => setRemoveDoc(d)}><Trash2 className="h-4 w-4" /></button>}
+                    {!state.live && can("asset:write") && asset.status !== "Disposed" && <button aria-label={`Remove ${d.name}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-danger-50 hover:text-danger-600" onClick={() => setRemoveDoc(d)}><Trash2 className="h-4 w-4" /></button>}
                   </li>
                 ))}
               </ul>
-            ) : <EmptyState icon={<FileText className="h-5 w-5" />} title="No supporting documents" body="Attach invoices, photographs, agreements or inspection reports to support audit review." action={can("asset:write") ? <Button onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button> : undefined} />
+            ) : <EmptyState icon={<FileText className="h-5 w-5" />} title="No supporting documents" body="Attach invoices, photographs, agreements or inspection reports to support audit review." action={!state.live && can("asset:write") ? <Button onClick={() => { setNewDocs([]); setDocOpen(true); }}>Add Document</Button> : undefined} />
           )}
 
           {tab === "grant" && (
@@ -245,7 +248,16 @@ export function AssetDetailsPage() {
       </Modal>
 
       <Modal open={impOpen} onClose={() => setImpOpen(false)} title="Review Impairment Indicators" description="Identify events or changes in circumstances that may indicate a significant, unexpected decline in service utility."
-        footer={<><Button variant="secondary" onClick={() => setImpOpen(false)}>Cancel</Button><Button loading={busy} onClick={async () => { setBusy(true); await request(() => actions.reviewImpairment(asset.id, checked, impNote)); setBusy(false); setImpOpen(false); toast.success(checked.length ? "Impairment indicators recorded" : "Review recorded — no indicators", checked.length ? "A compliance review item was created for financial review." : undefined); }}>Record review</Button></>}>
+        footer={<><Button variant="secondary" onClick={() => setImpOpen(false)}>Cancel</Button><Button loading={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            await actions.reviewImpairment(asset.id, checked, impNote);
+            setImpOpen(false);
+            toast.success(checked.length ? "Impairment indicators recorded" : "Review recorded");
+          } catch (error) {
+            toast.error("Could not record review", error instanceof Error ? error.message : undefined);
+          } finally { setBusy(false); }
+        }}>Record review</Button></>}>
         <div className="space-y-3">
           {INDICATORS.map((i) => <Checkbox key={i} label={i} checked={checked.includes(i)} onChange={(x) => setChecked((c) => (x ? [...c, i] : c.filter((y) => y !== i)))} />)}
           <div className="pt-2"><label className="label" htmlFor="imp-note">Review notes</label><Textarea id="imp-note" value={impNote} onChange={(e) => setImpNote(e.target.value)} placeholder="Describe the evidence reviewed." /></div>
