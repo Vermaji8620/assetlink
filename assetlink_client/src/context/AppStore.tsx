@@ -596,9 +596,9 @@ function createActions(set: SetState, get: () => AppState) {
       const s = get();
       if (s.live) {
         try {
-          const snapshot = await accountApi<AccountWorkspace & { emailDelivered: boolean }>("/invitations", input, "POST", s.session?.orgId);
+          const snapshot = await accountApi<AccountWorkspace & { emailDelivered: boolean; previewInviteUrl?: string }>("/invitations", input, "POST", s.session?.orgId);
           if (get().session?.orgId === s.session?.orgId) set((state) => applyAccount(state, snapshot));
-          return { ok: true, emailDelivered: snapshot.emailDelivered };
+          return { ok: true, emailDelivered: snapshot.emailDelivered, previewInviteUrl: snapshot.previewInviteUrl };
         } catch (error) { return { ok: false, error: message(error) }; }
       }
       if (s.users.some((u) => u.email.toLowerCase() === input.email.toLowerCase())) return { ok: false, error: "A user with this email already exists." };
@@ -608,7 +608,7 @@ function createActions(set: SetState, get: () => AppState) {
       return { ok: true };
     },
     async resendInvitation(id: string) {
-      await accountApi("/invitations/" + encodeURIComponent(id) + "/resend", {}, "POST", get().session?.orgId);
+      return accountApi<{ previewInviteUrl?: string }>("/invitations/" + encodeURIComponent(id) + "/resend", {}, "POST", get().session?.orgId);
     },
     async updateUser(id: string, patch: Partial<User>) {
       const state = get();
