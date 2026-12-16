@@ -8,6 +8,7 @@ import {
   Menu, Search, Settings, User as UserIcon, Users, X, ArrowRight, Shuffle,
 } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
+import { searchAssets, type AssetSearchResults } from "@/services/assetApi";
 import { NAV, EXTRA_PAGES, breadcrumbs, type NavItem } from "@/features/navigation";
 import { REPORTS } from "@/features/reports/catalog";
 import { Logo } from "./PageHeader";
@@ -275,12 +276,28 @@ function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: ()
 interface Hit { group: string; label: string; sub?: string; href: string; icon: ReactNode }
 
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { data, can } = useApp();
+  const { data, can, state, org } = useApp();
   const router = useRouter();
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (open) { setQ(""); setIdx(0); setTimeout(() => inputRef.current?.focus(), 10); } }, [open]);
+
+  const term = q.trim();
+  const [remote, setRemote] = useState<{ term: string; result?: AssetSearchResults; error?: string } | null>(null);
+  useEffect(() => {
+    if (!open || !state.live || !term) { setRemote(null); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void searchAssets(org.id, term, controller.signal)
+        .then((result) => { if (!controller.signal.aborted) setRemote({ term, result }); })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) setRemote({ term, error: error instanceof Error ? error.message : "Search unavailable." });
+        });
+    }, 220);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [open, state.live, term, org.id]);
+  const remoteResult = open && remote?.term === term ? remote : null;
 
   const hits = useMemo<Hit[]>(() => {
     const term = q.trim().toLowerCase();
@@ -289,15 +306,19 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
     const out: Hit[] = [];
     pages.filter((p) => match(p.label, p.keywords)).slice(0, term ? 5 : 6).forEach((p) => out.push({ group: "Pages", label: p.label, href: p.href, icon: <p.icon className="h-4 w-4" /> }));
     if (term) {
-      data.assets.filter((a) => match(a.name, a.id, a.serialNumber)).slice(0, 6).forEach((a) => out.push({ group: "Assets", label: a.name, sub: `${a.id} · ${a.department}`, href: a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`, icon: <Building2 className="h-4 w-4" /> }));
-      data.org.departments.filter((d) => match(d)).slice(0, 4).forEach((d) => out.push({ group: "Departments", label: d, sub: `${data.assets.filter((a) => a.department === d).length} assets`, href: `/assets?department=${encodeURIComponent(d)}`, icon: <LayoutGrid className="h-4 w-4" /> }));
-      data.grants.filter((g) => match(g.name, g.id, g.funder)).slice(0, 4).forEach((g) => out.push({ group: "Grants", label: g.name, sub: `${g.id} · ${g.funder}`, href: `/grants/${g.id}`, icon: <HandCoins className="h-4 w-4" /> }));
+      const assets = state.live ? remoteResult?.result?.assets ?? [] : data.assets.filter((a) => match(a.name, a.id, a.serialNumber)).slice(0, 6);
+      assets.forEach((a) => out.push({ group: "Assets", label: a.name, sub: `${a.id} · ${a.department}`, href: a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`, icon: <Building2 className="h-4 w-4" /> }));
+      const departments = state.live ? remoteResult?.result?.departments ?? [] : data.org.departments
+        .filter((name) => match(name)).slice(0, 4).map((name) => ({ name, count: data.assets.filter((a) => a.department === name).length }));
+      departments.forEach(({ name, count }) => out.push({ group: "Departments", label: name, sub: count + " assets", href: "/assets?department=" + encodeURIComponent(name), icon: <LayoutGrid className="h-4 w-4" /> }));
+      const grants = state.live ? remoteResult?.result?.grants ?? [] : data.grants.filter((g) => match(g.name, g.id, g.funder)).slice(0, 4);
+      grants.forEach((g) => out.push({ group: "Grants", label: g.name, sub: `${g.id} · ${g.funder}`, href: `/grants/${g.id}`, icon: <HandCoins className="h-4 w-4" /> }));
       REPORTS.filter((r) => match(r.title, r.group)).slice(0, 4).forEach((r) => out.push({ group: "Financial reports", label: r.title, sub: r.group, href: `/reports?report=${r.key}`, icon: <FileText className="h-4 w-4" /> }));
     }
     return out;
-  }, [q, data, can]);
+  }, [q, data, can, state.live, remoteResult]);
 
-  useEffect(() => setIdx(0), [q]);
+  useEffect(() => setIdx(0), [q, remoteResult]);
   const go = (h: Hit) => { onClose(); router.push(h.href); };
   let lastGroup = "";
 
@@ -306,17 +327,19 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
       <div className="-mx-6 -mt-5">
         <div className="flex items-center gap-2 border-b border-line px-5">
           <Search className="h-4 w-4 text-ink-400" aria-hidden />
-          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search assets, IDs, departments, grants, reports, pages…"
+          <input ref={inputRef} maxLength={120} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search assets, IDs, departments, grants, reports, pages…"
             aria-label="Search query" role="combobox" aria-expanded="true" aria-controls="search-results" aria-activedescendant={hits[idx] ? `hit-${idx}` : undefined}
             className="h-12 min-w-0 flex-1 bg-transparent text-[14.5px] caret-brand-600 outline-none placeholder:text-ink-400 focus-visible:ring-0 focus-visible:ring-offset-0"
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown") { e.preventDefault(); setIdx((i) => Math.min(hits.length - 1, i + 1)); }
+              if (e.key === "ArrowDown") { e.preventDefault(); setIdx((i) => Math.max(0, Math.min(hits.length - 1, i + 1))); }
               if (e.key === "ArrowUp") { e.preventDefault(); setIdx((i) => Math.max(0, i - 1)); }
               if (e.key === "Enter" && hits[idx]) go(hits[idx]);
             }} />
         </div>
         <ul id="search-results" role="listbox" className="max-h-[52vh] relative overflow-y-auto p-2">
-          {hits.length === 0 && <li className="px-3 py-10 text-center text-[13.5px] text-ink-500">No results for “{q}”. Try an asset ID such as AST-2024-003.</li>}
+          {state.live && term && !remoteResult && <li className="px-3 py-3 text-sm text-ink-500" role="status">Searching workspace…</li>}
+          {remoteResult?.error && <li className="px-3 py-3 text-sm text-danger-700" role="status">{remoteResult.error}</li>}
+          {hits.length === 0 && (!state.live || remoteResult?.result) && <li className="px-3 py-10 text-center text-sm text-ink-500">No results for “{q}”.</li>}
           {hits.map((h, i) => {
             const header = h.group !== lastGroup ? h.group : null;
             lastGroup = h.group;

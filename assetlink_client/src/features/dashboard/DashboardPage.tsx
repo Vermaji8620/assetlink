@@ -31,6 +31,7 @@ export function DashboardPage() {
   const cats = useMemo(() => byCategory(data.assets, r.asOf).filter((c) => c.gross > 0), [data.assets, r.asOf]);
   const depts = useMemo(() => byDepartment(data.assets, r.asOf, org.departments).slice(0, 6), [data.assets, r.asOf, org.departments]);
   const monthly = useMemo(() => depreciationByMonth(data, fiscalYear), [data, fiscalYear]);
+  const flaggedAssets = data.registerAsOf ? data.assets.filter((asset) => asset.impairmentFlag) : [];
   const openItems = data.compliance.filter((c) => c.status === "Requires Attention" || c.status === "Pending Review");
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -42,13 +43,13 @@ export function DashboardPage() {
     { label: "Grant restriction reviews", cat: ["Grant-funded asset restrictions"], icon: HandCoins },
     { label: "Infrastructure condition assessments", cat: ["Infrastructure condition assessments"], icon: Landmark },
     { label: "Impairment indicators", cat: ["Impairment review indicators"], icon: AlertTriangle },
-  ].map((g) => ({ ...g, count: openItems.filter((c) => g.cat.includes(c.category)).length }));
+  ].map((g) => ({ ...g, count: openItems.filter((c) => g.cat.includes(c.category)).length + (g.cat.includes("Impairment review indicators") ? flaggedAssets.length : 0) }));
 
   const exportOverview = () => {
     const doc = buildPdf({
       org: `${org.name} — ${org.department}`, title: "Capital Asset Overview", subtitle: `${r.fyLabel} · As of ${fmtDate(r.asOf)} · ${org.framework}`, generatedBy: `${user.firstName} ${user.lastName}`,
       sections: [
-        { heading: "Key figures", keyValues: [["Total capital assets", fmtUSD(r.totals.gross)], ["Net book value", fmtUSD(r.totals.nbv)], ["Accumulated depreciation", fmtUSD(r.totals.accumulated)], ["Registered assets", fmtNum(r.totals.count)], ["Grant-funded assets", fmtNum(r.totals.grantFunded)], ["Items requiring review", fmtNum(openItems.length)]] },
+        { heading: "Key figures", keyValues: [["Total capital assets", fmtUSD(r.totals.gross)], ["Net book value", fmtUSD(r.totals.nbv)], ["Accumulated depreciation", fmtUSD(r.totals.accumulated)], ["Registered assets", fmtNum(r.totals.count)], ["Grant-funded assets", fmtNum(r.totals.grantFunded)], ["Items requiring review", fmtNum(openItems.length + flaggedAssets.length)]] },
         { heading: "By category", table: { head: ["Category", "Assets", "Gross cost", "Accumulated depreciation", "Net book value"], body: cats.map((c) => [c.category, c.count, fmtUSD(c.gross), fmtUSD(c.accumulated), fmtUSD(c.nbv)]), foot: ["Total", r.totals.count, fmtUSD(r.totals.gross), fmtUSD(r.totals.accumulated), fmtUSD(r.totals.nbv)] } },
         { heading: "By department", table: { head: ["Department", "Assets", "Gross cost", "Net book value"], body: depts.map((d) => [d.department, d.count, fmtUSD(d.gross), fmtUSD(d.nbv)]) } },
         { heading: "Monthly depreciation", table: { head: ["Period", "Posted", "Projected"], body: monthly.map((m) => [monthLabel(m.period), fmtUSD(m.posted), fmtUSD(m.projected)]) } },
@@ -102,7 +103,7 @@ export function DashboardPage() {
         <Reveal className="h-full"><StatCard className="h-full" label="Accumulated Depreciation" count={{ value: r.totals.accumulated, format: (n) => fmtUSD(n) }} sub={`${fmtUSD(fyDep)} expensed in ${r.fyLabel}`} icon={<TrendingDown className="h-4 w-4" />} tone="neutral" trend={series.map((x) => x.accumulated)} /></Reveal>
         <Reveal className="h-full"><StatCard className="h-full" label="Registered Assets" count={{ value: r.totals.count, format: (n) => fmtNum(Math.round(n)) }} sub={`${data.assets.filter((a) => a.status === "Disposed").length} disposed (kept in history)`} icon={<Building2 className="h-4 w-4" />} trend={series.map((x) => x.count)} /></Reveal>
         <Reveal className="h-full"><StatCard className="h-full" label="Grant-Funded Assets" count={{ value: r.totals.grantFunded, format: (n) => fmtNum(Math.round(n)) }} sub={`${data.grants.filter((g) => g.status === "Active").length} active grants`} icon={<HandCoins className="h-4 w-4" />} tone="sky" /></Reveal>
-        <Reveal className="h-full"><StatCard className="h-full" label="Items Requiring Review" count={{ value: openItems.length, format: (n) => fmtNum(Math.round(n)) }} sub={`${openItems.filter((c) => c.status === "Requires Attention").length} require attention`} icon={<ShieldCheck className="h-4 w-4" />} tone={openItems.length ? "amber" : "green"} /></Reveal>
+        <Reveal className="h-full"><StatCard className="h-full" label="Items Requiring Review" count={{ value: openItems.length + flaggedAssets.length, format: (n) => fmtNum(Math.round(n)) }} sub={`${openItems.filter((c) => c.status === "Requires Attention").length} require attention`} icon={<ShieldCheck className="h-4 w-4" />} tone={openItems.length || flaggedAssets.length ? "amber" : "green"} /></Reveal>
       </Stagger>
 
       <Stagger className="grid grid-cols-1 xl:grid-cols-3 gap-6">

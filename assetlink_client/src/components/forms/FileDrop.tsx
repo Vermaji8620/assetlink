@@ -22,15 +22,22 @@ function guessKind(name: string): AssetDocument["kind"] {
  * Simulated upload: the file is read for its name and size only and never leaves the browser.
  * A real integration would POST to a document storage endpoint.
  */
-export function FileDrop({ value, onChange, uploadedBy, compact }: { value: AssetDocument[]; onChange: (d: AssetDocument[]) => void; uploadedBy: string; compact?: boolean }) {
+export function FileDrop({ value, onChange, uploadedBy, compact, keepFiles, disabled }: { value: AssetDocument[]; onChange: (d: AssetDocument[]) => void; uploadedBy: string; compact?: boolean; keepFiles?: boolean; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
+  const [error, setError] = useState("");
   const [progress, setProgress] = useState<Record<string, number>>({});
 
   const add = (files: FileList | null) => {
-    if (!files) return;
-    const docs: AssetDocument[] = Array.from(files).map((f) => ({ id: `DOC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: f.name, kind: guessKind(f.name), size: f.size, uploadedAt: nowISO(), uploadedBy }));
-    docs.forEach((d) => {
+    if (!files || disabled) return;
+    const batch = Array.from(files);
+    setError("");
+    if (keepFiles && batch.some((file) => !/\.(pdf|jpe?g|png|xlsx)$/i.test(file.name) || file.size < 1 || file.size > 25 * 1024 * 1024)) {
+      setError("Choose PDF, JPG, PNG or XLSX files no larger than 25 MB each.");
+      return;
+    }
+    const docs: AssetDocument[] = batch.map((f) => ({ id: keepFiles ? crypto.randomUUID() : `DOC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...(keepFiles ? { file: f } : {}), name: f.name, kind: guessKind(f.name), size: f.size, uploadedAt: nowISO(), uploadedBy }));
+    if (!keepFiles) docs.forEach((d) => {
       let p = 0;
       const t = setInterval(() => {
         p += 25;
@@ -51,11 +58,12 @@ export function FileDrop({ value, onChange, uploadedBy, compact }: { value: Asse
         <UploadCloud className="h-6 w-6 text-brand-500" aria-hidden />
         <p className="mt-2 text-[13.5px] text-ink-700">
           Drag files here or{" "}
-          <button type="button" className="font-medium text-brand-600 hover:underline" onClick={() => input.current?.click()}>browse</button>
+          <button type="button" className="font-medium text-brand-600 hover:underline" disabled={disabled} onClick={() => input.current?.click()}>browse</button>
         </p>
         <p className="text-[12px] text-ink-500 mt-1">Invoices, photographs, agreements, inspection reports, grant documents. PDF, JPG, PNG, XLSX · up to 25 MB each.</p>
-        <input ref={input} type="file" multiple className="sr-only" aria-label="Choose files to attach" onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
+        <input ref={input} type="file" multiple disabled={disabled} accept={keepFiles ? ".pdf,.jpg,.jpeg,.png,.xlsx" : undefined} className="sr-only" aria-label="Choose files to attach" onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
       </div>
+      {error && <p className="mt-2 text-sm text-danger-700" role="alert">{error}</p>}
       {value.length > 0 && (
         <ul className="mt-3 space-y-2">
           {value.map((d) => (
@@ -66,15 +74,15 @@ export function FileDrop({ value, onChange, uploadedBy, compact }: { value: Asse
                 {(progress[d.id] ?? 100) < 100 ? (
                   <div className="mt-1 h-1 rounded bg-line overflow-hidden"><div className="h-full bg-brand-500 transition-all" style={{ width: `${progress[d.id]}%` }} /></div>
                 ) : (
-                  <div className="text-[12px] text-ink-500">{fmtBytes(d.size)} · Uploaded</div>
+                  <div className="text-[12px] text-ink-500">{fmtBytes(d.size)} · {d.file ? "Ready to upload" : "Uploaded"}</div>
                 )}
               </div>
               <div className="w-44 hidden sm:block">
-                <Select aria-label={`Document type for ${d.name}`} className="h-8 text-[12.5px]" value={d.kind} onChange={(e) => onChange(value.map((x) => (x.id === d.id ? { ...x, kind: e.target.value as AssetDocument["kind"] } : x)))}>
+                <Select disabled={disabled} aria-label={`Document type for ${d.name}`} className="h-8 text-[12.5px]" value={d.kind} onChange={(e) => onChange(value.map((x) => (x.id === d.id ? { ...x, kind: e.target.value as AssetDocument["kind"] } : x)))}>
                   {KINDS.map((k) => <option key={k}>{k}</option>)}
                 </Select>
               </div>
-              <button type="button" aria-label={`Remove ${d.name}`} className="text-ink-400 hover:text-danger-600" onClick={() => onChange(value.filter((x) => x.id !== d.id))}><X className="h-4 w-4" /></button>
+              <button type="button" disabled={disabled} aria-label={`Remove ${d.name}`} className="text-ink-400 hover:text-danger-600" onClick={() => onChange(value.filter((x) => x.id !== d.id))}><X className="h-4 w-4" /></button>
             </li>
           ))}
         </ul>

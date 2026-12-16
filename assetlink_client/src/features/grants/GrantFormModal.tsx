@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Button, Field, Input, Modal, Select, Textarea } from "@/components/ui";
+import { Alert, Button, Field, Input, Modal, Select, Textarea } from "@/components/ui";
 import { useToast } from "@/components/feedback";
 import { useApp } from "@/context/AppStore";
 import { nextGrantId } from "@/lib/ids";
-import { request } from "@/services/mockApi";
 import { parseDate } from "@/utils/format";
 import type { Grant } from "@/types";
 
@@ -28,9 +27,11 @@ type FormValues = z.infer<typeof schema>;
 export function GrantFormModal({ open, onClose, grant, onSaved, minAward = 0 }: { open: boolean; onClose: () => void; grant?: Grant; onSaved?: (id: string) => void; minAward?: number }) {
   const { data, actions } = useApp();
   const toast = useToast();
+  const operation = useRef<{ input: string; id: string } | null>(null);
   const { register, handleSubmit, reset, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
   useEffect(() => {
     if (!open) return;
+    operation.current = null;
     reset(grant
       ? { ...grant, requiredDocs: grant.requiredDocs.join("\n") }
       : { name: "", funder: "", program: "", award: "" as unknown as number, startDate: "", endDate: "", status: "Active", requiredDocs: "Grant agreement\nVendor invoices", dispositionConditions: "Obtain written grantor instructions before disposing of assets acquired with these funds." });
@@ -44,16 +45,23 @@ export function GrantFormModal({ open, onClose, grant, onSaved, minAward = 0 }: 
       id, name: v.name, funder: v.funder, program: v.program, award: v.award, startDate: v.startDate, endDate: v.endDate, status: v.status,
       requiredDocs: (v.requiredDocs ?? "").split("\n").map((s: string) => s.trim()).filter(Boolean), dispositionConditions: v.dispositionConditions,
     };
-    await request(() => actions.saveGrant(g, !grant));
-    toast.success(grant ? "Grant updated" : "Grant created", `${v.name} (${id})`);
-    onSaved?.(id);
-    onClose();
+    const signature = JSON.stringify(g);
+    if (operation.current?.input !== signature) operation.current = { input: signature, id: crypto.randomUUID() };
+    try {
+      const savedId = await actions.saveGrant(g, !grant, operation.current.id);
+      toast.success(grant ? "Grant updated" : "Grant created", v.name + " (" + savedId + ")");
+      onSaved?.(savedId);
+      onClose();
+    } catch (error) {
+      setError("root", { message: error instanceof Error ? error.message : "Could not save the grant." });
+    }
   });
 
   return (
     <Modal open={open} onClose={onClose} size="lg" title={grant ? "Edit Grant" : "Create Grant"} description="Grant records track award amounts, restrictions and the capital assets they fund."
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={isSubmitting} onClick={submit}>{grant ? "Save changes" : "Create grant"}</Button></>}>
       <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit} noValidate>
+        {errors.root?.message && <div className="sm:col-span-2"><Alert tone="red">{errors.root.message}</Alert></div>}
         <Field label="Grant name" htmlFor="g-name" error={errors.name?.message} required className="sm:col-span-2"><Input id="g-name" invalid={!!errors.name} {...register("name")} /></Field>
         <Field label="Funding organization" htmlFor="g-funder" error={errors.funder?.message} required><Input id="g-funder" invalid={!!errors.funder} {...register("funder")} /></Field>
         <Field label="Program" htmlFor="g-program" error={errors.program?.message} required><Input id="g-program" invalid={!!errors.program} {...register("program")} /></Field>

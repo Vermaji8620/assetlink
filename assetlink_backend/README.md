@@ -26,3 +26,21 @@ Use a MongoDB replica set or Atlas cluster for the account transactions. Run the
 Set `APP_ORIGIN` on the backend to the exact client HTTPS origin for the corresponding environment. Use the stable client preview alias for Preview. Set `RESEND_API_KEY` and `AUTH_EMAIL_FROM` to credentials and a sender authorized in Resend. Verification, reset and invitation links always use the configured client origin.
 
 For local development, start the client at `http://localhost:3000` or set `APP_ORIGIN` to the exact local address in use. Keep preview and production MongoDB databases and credentials separate.
+
+## Asset register
+
+Run the updated `npm run db:setup` against each environment before deploying Phase 3. The register, dashboard and search read the active workspace’s MongoDB assets. Asset creation assigns an ID using the acquisition year.
+
+Preview and import use the nine-column template available in AssetLink. Imports accept up to 100 rows and skip invalid rows. A retry of the same submission returns the original import result.
+
+## Grants, assessments and documents
+
+Run the updated index setup against each environment before deploying Phase 4.
+
+Documents use a dedicated MongoDB GridFS bucket named `documentFiles` on the existing `MONGODB_URI` and `MONGODB_DB` connection. The browser streams file bytes through the authenticated API; files are not placed in Vercel's temporary filesystem or embedded in ordinary MongoDB documents. No S3 credentials, bucket, or CORS configuration is needed for new uploads.
+
+PDF, JPG, PNG and XLSX files are supported up to 25 MB. Upload and download use sequential 1 MB HTTP chunks so they work within Vercel Function request and response limits. Each upload chunk is committed to GridFS atomically and can be safely retried after a network interruption. Incomplete uploads expire after one hour; the next upload cleans their partial GridFS chunks. Run `npm run db:setup` against each environment after deploying the change so it removes the old intent TTL index and installs the GridFS and upload indexes.
+
+Existing S3 objects and their MongoDB metadata are left in place. This source checkout cannot inspect the deployed Atlas database or bucket, so their count and status still need to be checked in the deployed environment. Legacy records remain visible in asset/grant metadata but the updated app reports that they need migration before download or removal. Keep the old bucket and objects until you inventory and migrate them; do not delete them as part of this deployment. A future migration can stream each legacy object into GridFS, preserve its document metadata, then switch its stored file reference while leaving the original S3 object untouched.
+
+Grant funding is managed on the grant detail page. An asset can belong to one grant at a time. Removing the allocation restores the underlying funding source selected on the asset.

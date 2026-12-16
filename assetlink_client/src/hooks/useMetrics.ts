@@ -42,9 +42,9 @@ export function useAssetRows(asOf: string) {
     () =>
       data.assets.map((a) => {
         const v = assetValues(a, asOf);
-        const pending = isDepreciable(a.method) && a.status !== "Disposed" && a.status !== "Draft" && (!a.usefulLifeYears || a.depreciatedThrough < posted);
+        const pending = isDepreciable(a.method) && a.status !== "Disposed" && a.status !== "Draft" && (!a.usefulLifeYears || a.depreciatedThrough < (data.registerAsOf ?? posted));
         return { ...a, accumulated: v.accumulated, nbv: v.nbv, fully: v.fully, remainingMonths: v.remainingMonths, monthly: v.monthly, pending };
       }),
-    [data.assets, asOf, posted],
+    [data.assets, data.registerAsOf, asOf, posted],
   );
 }

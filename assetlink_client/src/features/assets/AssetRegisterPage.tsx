@@ -77,7 +77,7 @@ export function AssetRegisterPage() {
 
   const columns = useMemo<AppColumnDef<AssetRow>[]>(() => [
     { accessorKey: "id", header: "Asset ID", cell: (c) => <span className="font-medium text-ink-900 tabular">{c.getValue() as string}</span> },
-    { accessorKey: "name", header: "Asset Name", cell: (c) => <Link href={c.row.original.category === "Infrastructure" ? `/infrastructure/${c.row.original.id}` : `/assets/${c.row.original.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-ink-900 hover:text-brand-600 max-w-[260px] truncate inline-block align-middle">{c.getValue() as string}</Link> },
+    { accessorKey: "name", header: "Asset Name", cell: (c) => <Link href={c.row.original.status !== "Draft" && c.row.original.category === "Infrastructure" ? `/infrastructure/${c.row.original.id}` : `/assets/${c.row.original.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-ink-900 hover:text-brand-600 max-w-[260px] truncate inline-block align-middle">{c.getValue() as string}</Link> },
     { accessorKey: "category", header: "Category" },
     { accessorKey: "department", header: "Department" },
     { accessorKey: "acquisitionDate", header: "Acquisition Date", cell: (c) => fmtDate(c.getValue() as string) },
@@ -97,7 +97,7 @@ export function AssetRegisterPage() {
             <Dropdown width="w-52" trigger={({ toggle }) => <button onClick={toggle} aria-label={`Actions for ${a.name}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-surface hover:text-ink-900"><MoreHorizontal className="h-4 w-4" /></button>}>
               {(close) => (
                 <>
-                  <MenuItem icon={<Eye className="h-4 w-4" />} href={a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`} onClick={close}>View details</MenuItem>
+                  <MenuItem icon={<Eye className="h-4 w-4" />} href={a.status !== "Draft" && a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`} onClick={close}>View details</MenuItem>
                   {can("asset:write") && a.status !== "Disposed" && <MenuItem icon={<Pencil className="h-4 w-4" />} href={`/assets/${a.id}/edit`} onClick={close}>Edit asset</MenuItem>}
                   {can("disposition:request") && a.status !== "Disposed" && a.status !== "Pending Disposition" && <MenuItem icon={<Archive className="h-4 w-4" />} onClick={() => { close(); setDispose(a.id); }}>Initiate disposition</MenuItem>}
                 </>
@@ -183,7 +183,7 @@ export function AssetRegisterPage() {
         )}
         <DataTable data={filtered} columns={columns} selectable getRowId={(a) => a.id} onSelectionChange={setSelected} caption="Asset register"
           columnVisibility={visible} resetKey={`${tab}-${q}-${JSON.stringify(f)}`} initialSort={[{ id: "acquisitionDate", desc: true }]}
-          onRowClick={(a) => router.push(a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`)}
+          onRowClick={(a) => router.push(a.status !== "Draft" && a.category === "Infrastructure" ? `/infrastructure/${a.id}` : `/assets/${a.id}`)}
           footer={filtered.length > 0 ? (
             <tfoot><tr className={cn("bg-canvas/60 font-semibold")}>
               <td className="td" colSpan={1 + 2 + (["category", "department", "acquisitionDate"].filter((k) => visible[k] !== false).length)}>Totals ({filtered.length} assets)</td>
