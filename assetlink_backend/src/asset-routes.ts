@@ -15,6 +15,8 @@ export type AssetRecord = Omit<AssetFields, "status"> & {
   createdAt: string;
   updatedAt: string;
   depreciatedThrough: string;
+  depreciationEntries?: { periodEnd: string; cents: number; units?: number }[];
+  disposal?: { date: string; method: string; proceeds: number; costs: number };
   createFingerprint: string;
   impairmentFlag?: boolean;
   documents: DocumentSummary[];
@@ -36,7 +38,7 @@ export function canWriteWorkspaceRole(role: Role, area: "asset" | "grant" | "ass
   return roles.includes(role);
 }
 
-export function scoped(handler: AssetHandler, write: boolean | "grant" | "assessment" = false): RequestHandler {
+export function scoped(handler: AssetHandler, write: boolean | "grant" | "assessment" | "member" = false): RequestHandler {
   return async (req, res) => {
     if (write && req.get("origin") !== appOrigin()) throw new AuthError(403, "INVALID_ORIGIN", "Request origin is not allowed.");
     const db = await getDatabase();
@@ -45,7 +47,7 @@ export function scoped(handler: AssetHandler, write: boolean | "grant" | "assess
       throw new AuthError(409, "WORKSPACE_CHANGED", "The active workspace changed. Refresh and try again.");
     }
     const membership = await members(db).findOne({ orgId: session.orgId, userId: account._id, status: "Active" });
-    if (!membership || (write && !canWriteWorkspaceRole(membership.role, write === true ? "asset" : write))) {
+    if (!membership || (write && write !== "member" && !canWriteWorkspaceRole(membership.role, write === true ? "asset" : write))) {
       throw new AuthError(403, "FORBIDDEN", "You do not have permission for this asset operation.");
     }
     const org = await organizations(db).findOne({ _id: session.orgId });
@@ -58,6 +60,7 @@ export function publicAsset(record: AssetRecord) {
   const { _id, orgId, createFingerprint, acquisitionCents, additionalCents, salvageCents, grantAmountCents, ...asset } = record;
   return {
     ...asset,
+    depreciationEntries: asset.depreciationEntries ?? [],
     fundingSource: asset.grantId ? "Grant" : asset.fundingSource,
     grantAmount: grantAmountCents == null ? undefined : grantAmountCents / 100,
     acquisitionCost: acquisitionCents / 100, additionalCosts: additionalCents / 100, salvageValue: salvageCents / 100,
@@ -167,6 +170,11 @@ assetRouter.patch("/assets/:id", json({ limit: "16kb" }), scoped(async (db, scop
     if (previous.status === "Disposed") throw conflictingAsset("Disposed assets cannot be edited.");
     if (previous.updatedAt !== revision) throw conflictingAsset("This asset changed. Refresh before editing it again.");
     const fields = assetFields({ ...input, fundingSource: input.fundingSource === "Grant" && previous.grantId ? previous.fundingSource : input.fundingSource }, scope.org);
+    if (previous.depreciationEntries?.length && (["acquisitionDate", "inServiceDate", "acquisitionCents", "additionalCents", "salvageCents", "usefulLifeYears", "method", "decliningRate", "totalUnits"] as const).some(key => previous[key] !== fields[key])) {
+      throw conflictingAsset("Depreciation settings cannot be changed after posting.");
+    }
+    const postedUnits = previous.depreciationEntries?.reduce((sum, entry) => sum + (entry.units ?? 0), 0) ?? 0;
+    if ((fields.unitsUsed ?? 0) < postedUnits) throw conflictingAsset("Usage cannot be reduced below the units already posted.");
     if ((previous.grantAmountCents ?? 0) > fields.acquisitionCents + fields.additionalCents) {
       throw conflictingAsset("The asset cost cannot be lower than its grant allocation.");
     }

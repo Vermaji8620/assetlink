@@ -68,16 +68,18 @@ infrastructureRouter.post("/infrastructure/:id/assessments", json({ limit: "16kb
     if (!latest) throw new Error("Assessment was not recorded.");
     const updated = await records(db).findOneAndUpdate({ _id: asset._id }, { $set: { condition: latest.rating, updatedAt: recordedAt } }, { session, returnDocument: "after" });
     if (!updated) throw missingAsset();
+    const currentIssue = latest._id === _id ? await issues(db).findOne({ _id: issueId, orgId }, { session }) : null;
+    const issueRevision = nextRevision(currentIssue?.updatedAt ?? recordedAt);
     if (latest._id === _id && asset.targetCondition && latest.score < asset.targetCondition) {
       const [year, month] = today.split("-").map(Number);
       const dueDate = new Date(Date.UTC(year, month + 3, 0)).toISOString().slice(0, 10);
       await issues(db).updateOne({ _id: issueId }, { $set: {
         orgId, assetId, title: "Condition below the established target — " + asset.name, category: "Infrastructure condition assessments",
-        status: "Requires Attention", updatedAt: recordedAt, severity: "High", department: asset.department, dueDate,
+        status: "Requires Attention", updatedAt: issueRevision, severity: "High", department: asset.department, dueDate,
         detail: "Latest score " + latest.score + " is below the target of " + asset.targetCondition + ".",
       }, $setOnInsert: { notes: [] } }, { session, upsert: true });
     } else if (latest._id === _id) {
-      await issues(db).updateOne({ _id: issueId }, { $set: { status: "Reviewed", updatedAt: recordedAt } }, { session });
+      await issues(db).updateOne({ _id: issueId, orgId }, { $set: { status: "Reviewed", updatedAt: issueRevision } }, { session });
     }
     await db.collection("assetEvents").insertOne({ orgId, actorId: scope.userId, user: scope.actor,
       timestamp: recordedAt, action: "Created", recordType: "Assessment", recordId: _id,

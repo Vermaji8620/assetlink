@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
-  AppNotification, Asset, AssetDocument, AuditEntry, ComplianceItem, ConditionAssessment, Disposition, DispositionStatus,
+  AppNotification, Asset, AssetDocument, AuditEntry, ComplianceItem, ConditionAssessment, DepreciationRun, Disposition, DispositionStatus,
   Grant, NotificationPrefs, Organization, OrgData, ReviewStatus, Role, Session, User,
 } from "@/types";
 import { buildGovData, buildNpData, DEMO_EMAIL, DEMO_PASSWORD, emptyOrgData, GOV_ID, NP_ID, users as seedUsers } from "@/data/seed";
@@ -68,6 +68,7 @@ function loadState(): AppState {
 }
 
 export interface RunResult {
+  revision?: string;
   periodEnd: string;
   processed: { id: string; name: string; amount: number }[];
   skipped: { id: string; name: string; reason: string }[];
@@ -179,7 +180,7 @@ function createActions(set: SetState, get: () => AppState) {
   function applyRecordChanges(active: Session, changes: RecordChanges) {
     if (get().session?.orgId !== active.orgId || get().session?.userId !== active.userId) return;
     if (changes.asset) updateRegister(active, [changes.asset]);
-    if (!changes.grant && !changes.assessment && !changes.issue) return;
+    if (!changes.grant && !changes.assessment && !changes.issue && !changes.disposition) return;
     set((state) => {
       const data = state.orgs[active.orgId];
       const replace = <T extends { id: string }>(items: T[], updated?: T) => updated
@@ -191,7 +192,7 @@ function createActions(set: SetState, get: () => AppState) {
       const grant = previousGrant?.updatedAt && changes.grant?.updatedAt && previousGrant.updatedAt > changes.grant.updatedAt ? undefined : changes.grant;
       return { ...state, orgs: { ...state.orgs, [active.orgId]: {
         ...data, grants: replace(data.grants, grant), assessments: replace(data.assessments, changes.assessment),
-        compliance: replace(data.compliance, issue),
+        compliance: replace(data.compliance, issue), dispositions: replace(data.dispositions, changes.disposition),
       } } };
     });
   }
@@ -308,7 +309,7 @@ function createActions(set: SetState, get: () => AppState) {
       if (get().live) {
         const active = session();
         const path = isNew ? "/assets" : "/assets/" + encodeURIComponent(input.id);
-        const { documents, ...fields } = input;
+        const { documents, depreciationEntries, ...fields } = input;
         const asset = await accountApi<Asset>(path, { ...fields, operationId }, isNew ? "POST" : "PATCH", active.orgId);
         updateRegister(active, [asset]);
         return asset.id;
@@ -395,7 +396,25 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Depreciation ----------------
-    runDepreciation(periodEnd: string, assetIds: string[], scope: string): RunResult {
+    async previewRun(periodEnd: string, assetIds: string[]): Promise<RunResult> {
+      const active = session();
+      return accountApi("/depreciation/preview", { periodEnd, assetIds }, "POST", active.orgId);
+    },
+    async runDepreciation(periodEnd: string, assetIds: string[], scope: string, revision?: string, operationId?: string): Promise<RunResult> {
+      if (get().live) {
+        const active = session();
+        const { result, assets, run } = await accountApi<{ result: RunResult; assets: Asset[]; run: DepreciationRun }>(
+          "/depreciation/runs", { periodEnd, assetIds, scope, revision, operationId }, "POST", active.orgId,
+        );
+        if (get().session?.orgId === active.orgId && get().session?.userId === active.userId) {
+          updateRegister(active, assets);
+          set(state => {
+            const data = state.orgs[active.orgId];
+            return { ...state, orgs: { ...state.orgs, [active.orgId]: { ...data, runs: [run, ...data.runs.filter(item => item.id !== run.id)] } } };
+          });
+        }
+        return result;
+      }
       const s = get();
       const d = s.orgs[s.session!.orgId];
       const result = previewDepreciation(d, periodEnd, assetIds);
@@ -519,7 +538,11 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Dispositions ----------------
-    createDisposition(input: Omit<Disposition, "id" | "createdAt" | "history" | "requestedBy">) {
+    async createDisposition(input: Omit<Disposition, "id" | "createdAt" | "history" | "requestedBy">, operationId?: string) {
+      if (get().live) {
+        const result = await writeRecords("/dispositions", { ...input, operationId });
+        return result.disposition!.id;
+      }
       const id = `DSP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
       mutateOrg((d) => {
         const a = d.assets.find((x) => x.id === input.assetId)!;
@@ -532,7 +555,11 @@ function createActions(set: SetState, get: () => AppState) {
       });
       return id;
     },
-    transitionDisposition(id: string, to: DispositionStatus, note?: string) {
+    async transitionDisposition(id: string, to: DispositionStatus, note?: string, grantReviewAcknowledged?: boolean) {
+      if (get().live) {
+        await writeRecords("/dispositions/" + encodeURIComponent(id), { status: to, note, grantReviewAcknowledged }, "PATCH");
+        return;
+      }
       mutateOrg((d) => {
         const disp = d.dispositions.find((x) => x.id === id)!;
         const a = d.assets.find((x) => x.id === disp.assetId)!;
@@ -558,21 +585,24 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Compliance ----------------
-    assignReviewer(id: string, reviewer: string) {
+    async assignReviewer(id: string, reviewer: string) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "assign", reviewerId: reviewer }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, reviewer } : x)) };
         return audit(next, { action: "Updated", recordType: "Compliance", recordId: id, department: c.department, description: `Assigned reviewer for "${c.title}"`, changes: [{ field: "Reviewer", from: c.reviewer ?? "Unassigned", to: reviewer }] });
       });
     },
-    addComplianceNote(id: string, text: string) {
+    async addComplianceNote(id: string, text: string) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "note", text }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, notes: [...x.notes, { date: nowISO(), user: actor(), text }] } : x)) };
         return audit(next, { action: "Updated", recordType: "Compliance", recordId: id, department: c.department, description: `Added review note to "${c.title}"` });
       });
     },
-    setComplianceStatus(id: string, status: ReviewStatus) {
+    async setComplianceStatus(id: string, status: ReviewStatus) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "status", status }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, status, reviewer: x.reviewer ?? actor() } : x)) };
@@ -753,7 +783,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!data || !user) return null;
     const years = availableFiscalYears(data);
     const fy = state.fiscalYear[s.orgId] && years.includes(state.fiscalYear[s.orgId]) ? state.fiscalYear[s.orgId] : fyOf(data.registerAsOf ?? latestPosted(data), data.org.fiscalYearStartMonth);
-    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || p === "users:manage" || p === "asset:write" || p === "grant:write" || p === "infrastructure:assess") && roleCan(s.role, p), actions };
+    const livePermissions: Permission[] = [
+      "users:manage", "asset:write", "grant:write", "infrastructure:assess",
+      "depreciation:run", "disposition:request", "disposition:approve",
+      "compliance:review", "report:generate",
+    ];
+    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || livePermissions.includes(p)) && roleCan(s.role, p), actions };
   }, [state, actions]);
   const orgId = value?.org.id;
   const needsRegister = !!(state.live && value && !value.data.registerAsOf);

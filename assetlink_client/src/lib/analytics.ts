@@ -105,13 +105,17 @@ export function depreciationByMonth(data: OrgData, fy: number) {
     const isPosted = parseDate(p) <= parseDate(posted);
     let amt = 0;
     for (const a of data.assets) {
+      if (isPosted && a.depreciationEntries) {
+        amt += a.depreciationEntries.reduce((sum, entry) => sum + (entry.periodEnd === p ? entry.cents : 0), 0) / 100;
+        continue;
+      }
       if (!isDepreciable(a.method) || !onBooks(a, p)) continue;
       if (isPosted) {
         if (parseDate(p) > parseDate(a.depreciatedThrough)) continue;
         amt += postedAccumulated(a, p) - postedAccumulated(a, addMonthsEnd(p, -1));
       } else amt += monthlyDepreciation(a, p);
     }
-    out.push({ period: p, posted: isPosted ? Math.round(amt) : 0, projected: isPosted ? 0 : Math.round(amt) });
+    out.push({ period: p, posted: isPosted ? Math.round(amt * 100) / 100 : 0, projected: isPosted ? 0 : Math.round(amt * 100) / 100 });
   }
   return out;
 }

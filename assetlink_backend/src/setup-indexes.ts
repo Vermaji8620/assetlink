@@ -21,7 +21,11 @@ try {
     { key: { orgId: 1, department: 1 }, name: "workspace_asset_department" },
   ]);
   await database.collection("assetEvents").createIndex({ orgId: 1, timestamp: -1 }, { name: "workspace_asset_activity" });
+  await database.collection("assetEvents").createIndex({ orgId: 1, _id: -1 });
+  await database.collection("generatedReports").createIndex({ orgId: 1, _id: -1 });
   await database.collection("grants").createIndex({ orgId: 1, id: 1 }, { name: "workspace_grant_id", unique: true });
+  await database.collection("depreciationRuns").createIndex({ orgId: 1, runAt: -1 });
+  await database.collection("dispositions").createIndex({ orgId: 1, createdAt: -1 });
   await database.collection("infrastructureAssessments").createIndex({ orgId: 1, assetId: 1, date: -1, recordedAt: -1 }, { name: "workspace_asset_assessment" });
   await database.collection("infrastructureIssues").createIndex({ orgId: 1 }, { name: "workspace_infrastructure_issues" });
   const uploadCollections = await database.listCollections({ name: "documentUploads" }).toArray();

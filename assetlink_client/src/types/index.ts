@@ -101,6 +101,7 @@ export interface Asset {
   restrictions?: string;
   dispositionRequirements?: string;
   depreciatedThrough: string; // yyyy-mm-dd, last posted depreciation period end
+  depreciationEntries?: { periodEnd: string; cents: number; units?: number }[];
   documents: AssetDocument[];
   disposal?: { date: string; method: DispositionMethod; proceeds: number; costs: number };
   // Infrastructure-specific
@@ -209,6 +210,7 @@ export interface ComplianceItem {
   department: string;
   dueDate: string;
   reviewer?: string;
+  reviewerId?: string;
   detail: string;
   notes: { date: string; user: string; text: string }[];
 }

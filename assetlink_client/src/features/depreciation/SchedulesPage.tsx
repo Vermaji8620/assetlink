@@ -20,7 +20,7 @@ export function SchedulesPage() {
   const toast = useToast();
   const depAssets = data.assets.filter((a) => isDepreciable(a.method) && a.usefulLifeYears);
   const [assetId, setAssetId] = useState(depAssets.find((a) => a.id === "AST-2024-003")?.id ?? depAssets[0]?.id ?? "");
-  const asset = data.assets.find((a) => a.id === assetId);
+  const asset = depAssets.find((a) => a.id === assetId) ?? depAssets[0];
   const schedule = useMemo(() => (asset ? annualSchedule(asset, org.fiscalYearStartMonth) : []), [asset, org.fiscalYearStartMonth]);
   const monthly = useMemo(() => depreciationByMonth(data, fiscalYear), [data, fiscalYear]);
   const runs = [...data.runs].sort((a, b) => b.periodEnd.localeCompare(a.periodEnd));
@@ -65,7 +65,7 @@ export function SchedulesPage() {
           <CardHeader title="Asset Depreciation Schedule" description="Annual schedule by fiscal year" />
           <div className="px-5 pt-4">
             <Field label="Asset" htmlFor="sched-asset">
-              <Select id="sched-asset" value={assetId} onChange={(e) => setAssetId(e.target.value)}>
+              <Select id="sched-asset" value={asset?.id ?? ""} onChange={(e) => setAssetId(e.target.value)}>
                 {depAssets.map((a) => <option key={a.id} value={a.id}>{a.id} — {a.name}</option>)}
               </Select>
             </Field>

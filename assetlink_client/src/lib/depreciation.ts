@@ -102,6 +102,7 @@ export function onBooks(a: Asset, asOf: string) {
 
 /** Posted (recorded) accumulated depreciation as of `asOf`, capped at the asset's last posted period. */
 export function postedAccumulated(a: Asset, asOf: string) {
+  if (a.depreciationEntries) return a.depreciationEntries.reduce((sum, entry) => sum + (entry.periodEnd <= asOf ? entry.cents : 0), 0) / 100;
   const cap = a.disposal ? minDate(a.disposal.date, a.depreciatedThrough) : a.depreciatedThrough;
   return accumulatedAt(toCalc(a), minDate(asOf, cap));
 }
@@ -164,9 +165,10 @@ export function annualSchedule(a: Asset, fyStartMonth: number): ScheduleRow[] {
   const base = Math.max(0, c.cost - c.salvage);
   for (let i = 0; i < a.usefulLifeYears + 2; i++) {
     const uop = a.method === "Units of Production";
-    const acc = uop ? projectedUop(a, end) : accumulatedAt(c, end);
+    const acc = a.depreciationEntries && (end <= a.depreciatedThrough || a.disposal)
+      ? postedAccumulated(a, end) : uop ? projectedUop(a, end) : accumulatedAt(c, end);
     const dep = round2(acc - prevAcc);
-    if (i > 0 && dep <= 0.005) break;
+    if (i > 0 && dep <= 0.005 && !a.depreciationEntries) break;
     const d = parseDate(end);
     rows.push({
       label: fyStartMonth === 1 ? `FY ${d.getFullYear()}` : `FY ${d.getFullYear()}`,
@@ -175,9 +177,10 @@ export function annualSchedule(a: Asset, fyStartMonth: number): ScheduleRow[] {
       depreciation: dep,
       accumulated: acc,
       ending: round2(cost - acc),
-      posted: parseDate(end) <= parseDate(a.depreciatedThrough),
+      posted: end <= a.depreciatedThrough || !!a.disposal,
     });
     prevAcc = acc;
+    if (a.disposal && end >= a.disposal.date) break;
     if (acc >= base - 0.01) break;
     end = monthEnd(d.getFullYear() + 1, fyEndMonth0);
   }
@@ -186,7 +189,7 @@ export function annualSchedule(a: Asset, fyStartMonth: number): ScheduleRow[] {
 
 function projectedUop(a: Asset, asOf: string) {
   if (parseDate(asOf) <= parseDate(a.depreciatedThrough)) return accumulatedAt(toCalc(a), asOf);
-  const posted = accumulatedAt(toCalc(a), a.depreciatedThrough);
+  const posted = postedAccumulated(a, a.depreciatedThrough);
   const months = monthIndex(asOf) - monthIndex(a.depreciatedThrough);
   let extra = 0;
   for (let i = 1; i <= months; i++) extra += monthlyDepreciation({ ...a }, addMonthsEnd(a.depreciatedThrough, i));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Download, Eye, FileBarChart, FileSpreadsheet, FileText, Printer, RefreshCw, Sparkles } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
@@ -11,27 +11,51 @@ import { REPORTS, type ReportKey } from "./catalog";
 import { buildReport, type BuiltReport, type ReportFilters } from "./builders";
 import { availableFiscalYears, CATEGORIES, fyLabel } from "@/lib/analytics";
 import { request, LATENCY } from "@/services/mockApi";
-import { buildPdf, downloadCSV, savePdf } from "@/utils/export";
+import { buildPdf, downloadBlob, savePdf, toCSV } from "@/utils/export";
+import { fetchReportData } from "@/services/reviewApi";
+import { accountApi } from "@/services/accountApi";
+import type { GeneratedReport } from "@/types";
 import { cn, fmtDateTime, nowISO } from "@/utils/format";
 
 const GROUPS = Array.from(new Set(REPORTS.map((r) => r.group)));
+type ReportHistoryEntry = GeneratedReport & { filters?: ReportFilters };
 
 export function ReportsPage() {
-  const { data, org, user, can, fiscalYear, actions } = useApp();
+  const { org } = useApp();
+  return <WorkspaceReports key={org.id} />;
+}
+
+function WorkspaceReports() {
+  const { data, org, user, can, fiscalYear, actions, state } = useApp();
   const params = useSearchParams();
   const router = useRouter();
   const toast = useToast();
   const initialKey = (REPORTS.find((r) => r.key === params.get("report"))?.key ?? "capital-note") as ReportKey;
   const [key, setKey] = useState<ReportKey>(initialKey);
   const [f, setF] = useState<ReportFilters>({ fiscalYear, period: "FY", department: "", category: "", framework: org.framework, funding: "" });
-  const [generated, setGenerated] = useState<{ at: string; filters: ReportFilters; key: ReportKey } | null>(null);
+  const [generated, setGenerated] = useState<{ id?: string; at: string; filters: ReportFilters; key: ReportKey; report: BuiltReport } | null>(null);
+  const [history, setHistory] = useState<ReportHistoryEntry[]>([]);
+  const [exporting, setExporting] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => { const k = params.get("report"); if (k && REPORTS.some((r) => r.key === k)) { setKey(k as ReportKey); setGenerated(null); } }, [params]);
   useEffect(() => { setF((x) => ({ ...x, framework: org.framework, fiscalYear })); setGenerated(null); }, [org.id, org.framework, fiscalYear]);
+  useEffect(() => {
+    if (!state.live) return;
+    const controller = new AbortController();
+    accountApi<ReportHistoryEntry[]>("/reports/history", undefined, "GET", org.id, controller.signal)
+      .then(rows => {
+        if (!controller.signal.aborted) setHistory(current => [...current, ...rows.filter(row => !current.some(saved => saved.id === row.id))]
+          .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)));
+      })
+      .catch(error => { if (!controller.signal.aborted) toast.error("Could not load report history", error.message); });
+    return () => controller.abort();
+  }, [state.live, org.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const def = REPORTS.find((r) => r.key === key)!;
-  const live = useMemo<BuiltReport>(() => buildReport(key, def.title, data, generated?.key === key ? generated.filters : f), [key, def.title, data, f, generated]);
+  const live = generated?.report;
+  const recent: ReportHistoryEntry[] = state.live ? history : data.reports;
+  const fiscalYears = [...new Set([f.fiscalYear, ...availableFiscalYears(data)])].sort((a, b) => b - a);
   const stale = generated && (generated.key !== key || JSON.stringify(generated.filters) !== JSON.stringify(f));
   const ready = !!generated && !stale;
   const disabled = !can("report:generate");
@@ -39,26 +63,50 @@ export function ReportsPage() {
 
   const generate = async () => {
     setLoading(true);
-    await request(() => actions.logReport(key, def.title, f.fiscalYear, "Generated"), LATENCY.slow);
-    setGenerated({ at: nowISO(), filters: f, key });
-    setLoading(false);
-    toast.success("Report generated", `${def.title} · ${fyLabel(f.fiscalYear, org.fiscalYearStartMonth)}`);
+    try {
+      const snapshot = state.live ? { ...data, ...await fetchReportData(org.id) } : data;
+      const report = buildReport(key, def.title, snapshot, f);
+      if (state.live) {
+        const row = await accountApi<ReportHistoryEntry>("/reports/history", { reportKey: key, title: def.title, filters: f }, "POST", org.id);
+        setHistory(current => [row, ...current.filter(item => item.id !== row.id)]);
+        setGenerated({ id: row.id, at: row.generatedAt, filters: f, key, report });
+      } else {
+        await request(() => actions.logReport(key, def.title, f.fiscalYear, "Generated"), LATENCY.slow);
+        setGenerated({ at: nowISO(), filters: f, key, report });
+      }
+      toast.success("Report generated", `${def.title} · ${fyLabel(f.fiscalYear, org.fiscalYearStartMonth)}`);
+    } catch (error) { toast.error("Could not generate report", error instanceof Error ? error.message : undefined); }
+    finally { setLoading(false); }
   };
-  const pdf = () => {
+  const exportReport = async (format: "PDF" | "CSV" | "print", output: () => void) => {
+    if (!ready || exporting) return;
+    setExporting(true);
+    try {
+      if (generated?.id) await accountApi("/reports/" + generated.id + "/export", { format }, "POST", org.id);
+      else actions.logReport(key, def.title, f.fiscalYear, "Exported", format);
+      output();
+    } catch (error) { toast.error("Could not export report", error instanceof Error ? error.message : undefined); }
+    finally { setExporting(false); }
+  };
+  const pdf = () => exportReport("PDF", () => {
+    if (!live) return;
     const doc = buildPdf({
       org: `${org.name} — ${org.department}`, title: live.title, subtitle: live.periodLabel, generatedBy: `${user.firstName} ${user.lastName}`, landscape: live.tables.some((t) => t.head.length > 6),
       sections: [{ heading: "Financial summary", keyValues: live.summary }, ...live.tables.map((t) => ({ heading: t.title, table: { head: t.head, body: t.body, foot: t.foot, rightAlignFrom: t.rightAlignFrom } })), { heading: "Notes", paragraphs: live.notes }],
     });
     savePdf(doc, `${fileBase}.pdf`);
-    actions.logReport(key, def.title, f.fiscalYear, "Exported", "PDF");
     toast.success("PDF downloaded", `${fileBase}.pdf`);
-  };
-  const csv = () => {
-    downloadCSV(`${fileBase}.csv`, live.csv.head.map((h) => h || "Line item"), live.csv.rows);
-    actions.logReport(key, def.title, f.fiscalYear, "Exported", "CSV");
+  });
+  const csv = () => exportReport("CSV", () => {
+    if (!live) return;
+    const rows = live.tables.map(table => toCSV(table.head.map(h => h || "Line item"), [...table.body, ...(table.foot ? [table.foot] : [])]));
+    const sections = rows.map((table, index) => live.tables[index].title ? toCSV([live.tables[index].title!], []) + "\n" + table : table);
+    const intro = toCSV([live.title], [[live.periodLabel]]);
+    const summary = toCSV(["Financial summary", "Value"], live.summary);
+    downloadBlob("\uFEFF" + [intro, summary, ...sections].join("\n\n"), `${fileBase}.csv`, "text/csv;charset=utf-8");
     toast.success("CSV downloaded", `${fileBase}.csv`);
-  };
-  const print = () => { actions.logReport(key, def.title, f.fiscalYear, "Exported", "print"); setTimeout(() => window.print(), 50); };
+  });
+  const print = () => exportReport("print", () => window.print());
 
   return (
     <div>
@@ -74,7 +122,7 @@ export function ReportsPage() {
                   const na = r.framework && r.framework !== org.framework;
                   return (
                     <li key={r.key}>
-                      <button onClick={() => { setKey(r.key); router.replace(`/reports?report=${r.key}`); }} aria-current={key === r.key ? "true" : undefined}
+                      <button disabled={loading || exporting} onClick={() => { setKey(r.key); router.replace(`/reports?report=${r.key}`); }} aria-current={key === r.key ? "true" : undefined}
                         className={cn("flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors", key === r.key ? "bg-brand-50 text-brand-700" : "text-ink-900 hover:bg-canvas")}>
                         <FileText className={cn("h-4 w-4 mt-0.5 shrink-0", key === r.key ? "text-brand-500" : "text-ink-400")} />
                         <span className="min-w-0"><span className="block text-[13.5px] font-medium">{r.title}</span>{na && <span className="block text-[12px] text-ink-400">{r.framework} oriented</span>}</span>
@@ -93,25 +141,25 @@ export function ReportsPage() {
               <div><h2 className="text-[16px] font-semibold">{def.title}</h2><p className="text-[13px] text-ink-500">{def.description}</p></div>
               {def.framework && def.framework !== org.framework && <Badge tone="amber">Designed for {def.framework}</Badge>}
             </div>
-            <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <Field label="Fiscal year" htmlFor="rf-fy"><Select id="rf-fy" className="h-9 text-[13px]" value={f.fiscalYear} onChange={(e) => setF({ ...f, fiscalYear: Number(e.target.value) })}>{availableFiscalYears(data).map((y) => <option key={y} value={y}>{fyLabel(y, org.fiscalYearStartMonth)}</option>)}</Select></Field>
+            <fieldset aria-label="Report filters" disabled={loading || exporting} className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Fiscal year" htmlFor="rf-fy"><Select id="rf-fy" className="h-9 text-[13px]" value={f.fiscalYear} onChange={(e) => setF({ ...f, fiscalYear: Number(e.target.value) })}>{fiscalYears.map((y) => <option key={y} value={y}>{fyLabel(y, org.fiscalYearStartMonth)}</option>)}</Select></Field>
               <Field label="Reporting period" htmlFor="rf-p"><Select id="rf-p" className="h-9 text-[13px]" value={f.period} onChange={(e) => setF({ ...f, period: e.target.value as ReportFilters["period"] })}><option value="FY">Full fiscal year</option><option value="Q1">Q1</option><option value="Q2">Q2</option><option value="Q3">Q3</option><option value="Q4">Q4</option></Select></Field>
               <Field label="Department" htmlFor="rf-d"><Select id="rf-d" className="h-9 text-[13px]" value={f.department} onChange={(e) => setF({ ...f, department: e.target.value })}><option value="">All departments</option>{org.departments.map((d) => <option key={d}>{d}</option>)}</Select></Field>
               <Field label="Asset category" htmlFor="rf-c"><Select id="rf-c" className="h-9 text-[13px]" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="">All categories</option>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</Select></Field>
               <Field label="Accounting framework" htmlFor="rf-fw"><Select id="rf-fw" className="h-9 text-[13px]" value={f.framework} onChange={(e) => setF({ ...f, framework: e.target.value as ReportFilters["framework"] })}><option>GASB 34</option><option>FASB ASC 360</option></Select></Field>
               <Field label="Funding source" htmlFor="rf-fs"><Select id="rf-fs" className="h-9 text-[13px]" value={f.funding} onChange={(e) => setF({ ...f, funding: e.target.value })}><option value="">All sources</option>{["General Fund", "Grant", "Capital Projects Fund", "Enterprise Fund", "Donation"].map((s) => <option key={s}>{s}</option>)}</Select></Field>
-            </div>
+            </fieldset>
             <div className="mt-5 flex flex-wrap items-center gap-2">
-              <Button icon={stale ? <RefreshCw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />} loading={loading} disabled={disabled} onClick={generate}>{stale ? "Regenerate" : "Generate Report"}</Button>
+              <Button icon={stale ? <RefreshCw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />} loading={loading} disabled={disabled || exporting} onClick={generate}>{stale ? "Regenerate" : "Generate Report"}</Button>
               <Button variant="secondary" icon={<Eye className="h-4 w-4" />} disabled={!ready} onClick={() => document.getElementById("print-area")?.scrollIntoView({ behavior: "smooth" })}>Preview Report</Button>
-              <Button variant="secondary" icon={<Download className="h-4 w-4" />} disabled={!ready} onClick={pdf}>Download PDF</Button>
-              <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={!ready} onClick={csv}>Export CSV</Button>
-              <Button variant="secondary" icon={<Printer className="h-4 w-4" />} disabled={!ready} onClick={print}>Print Report</Button>
+              <Button variant="secondary" icon={<Download className="h-4 w-4" />} disabled={!ready || loading || exporting} onClick={pdf}>Download PDF</Button>
+              <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={!ready || loading || exporting} onClick={csv}>Export CSV</Button>
+              <Button variant="secondary" icon={<Printer className="h-4 w-4" />} disabled={!ready || loading || exporting} onClick={print}>Print Report</Button>
               <span className="text-[12.5px] text-ink-500">{disabled ? "Your role can’t generate reports." : ready ? `Generated ${fmtDateTime(generated!.at)}` : stale ? "Filters changed — regenerate to export." : "Generate to enable preview and exports."}</span>
             </div>
           </Card>
 
-          {ready ? (
+          {ready && live ? (
             <ReportDocument report={live} orgName={org.name} dept={org.department} generatedAt={generated!.at} by={`${user.firstName} ${user.lastName}`} />
           ) : (
             <Card className="no-print">
@@ -123,14 +171,19 @@ export function ReportsPage() {
             </Card>
           )}
 
-          {data.reports.length > 0 && (
+          {recent.length > 0 && (
             <Card className="p-5 no-print">
               <h3 className="text-[14px] font-semibold">Recently generated</h3>
               <ul className="mt-3 divide-y divide-line">
-                {data.reports.slice(0, 6).map((r) => (
+                {recent.slice(0, 6).map((r) => (
                   <li key={r.id} className="flex items-center gap-3 py-2.5 text-[13px]">
                     <FileText className="h-4 w-4 text-brand-500" />
-                    <button className="font-medium text-ink-900 hover:text-brand-600" onClick={() => { setKey(r.reportKey as ReportKey); setF((x) => ({ ...x, fiscalYear: availableFiscalYears(data).includes(r.fiscalYear) ? r.fiscalYear : x.fiscalYear })); }}>{r.title}</button>
+                    <button disabled={loading || exporting || !REPORTS.some(report => report.key === r.reportKey)} className="font-medium text-ink-900 hover:text-brand-600" onClick={() => {
+                      setKey(r.reportKey as ReportKey);
+                      setGenerated(null);
+                      setF(current => r.filters ?? { ...current, fiscalYear: r.fiscalYear });
+                      router.replace(`/reports?report=${r.reportKey}`);
+                    }}>{r.title}</button>
                     <span className="text-ink-500">{fyLabel(r.fiscalYear, org.fiscalYearStartMonth)}</span>
                     <span className="ml-auto text-ink-500">{r.generatedBy} · {fmtDateTime(r.generatedAt)}</span>
                   </li>
@@ -178,7 +231,6 @@ function ReportDocument({ report, orgName, dept, generatedAt, by }: { report: Bu
       </section>
       <footer className="mt-10 flex justify-between border-t border-line pt-4 text-[12px] text-ink-400">
         <span>Generated {fmtDateTime(generatedAt)} by {by} · AssetLink</span>
-        <span>Page 1 of 1</span>
       </footer>
     </article>
   );
