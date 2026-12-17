@@ -38,7 +38,7 @@ export function canWriteWorkspaceRole(role: Role, area: "asset" | "grant" | "ass
   return roles.includes(role);
 }
 
-export function scoped(handler: AssetHandler, write: boolean | "grant" | "assessment" = false): RequestHandler {
+export function scoped(handler: AssetHandler, write: boolean | "grant" | "assessment" | "member" = false): RequestHandler {
   return async (req, res) => {
     if (write && req.get("origin") !== appOrigin()) throw new AuthError(403, "INVALID_ORIGIN", "Request origin is not allowed.");
     const db = await getDatabase();
@@ -47,7 +47,7 @@ export function scoped(handler: AssetHandler, write: boolean | "grant" | "assess
       throw new AuthError(409, "WORKSPACE_CHANGED", "The active workspace changed. Refresh and try again.");
     }
     const membership = await members(db).findOne({ orgId: session.orgId, userId: account._id, status: "Active" });
-    if (!membership || (write && !canWriteWorkspaceRole(membership.role, write === true ? "asset" : write))) {
+    if (!membership || (write && write !== "member" && !canWriteWorkspaceRole(membership.role, write === true ? "asset" : write))) {
       throw new AuthError(403, "FORBIDDEN", "You do not have permission for this asset operation.");
     }
     const org = await organizations(db).findOne({ _id: session.orgId });

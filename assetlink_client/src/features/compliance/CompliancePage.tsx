@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { BookOpen, CheckCircle2, Download, ExternalLink, MessageSquarePlus, ShieldCheck, UserCheck } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Alert, Button, Card, CardHeader, Drawer, EmptyState, Field, Select, Tabs, Textarea } from "@/components/ui";
 import { ReviewBadge, SeverityBadge, useToast } from "@/components/feedback";
-import { request } from "@/services/mockApi";
-import { downloadCSV } from "@/utils/export";
+import { accountApi } from "@/services/accountApi";
+import { downloadBlob, downloadCSV } from "@/utils/export";
+import { exportCompliance } from "@/services/reviewApi";
 import { cn, fmtDate, fmtDateTime } from "@/utils/format";
 import type { ComplianceCategory, ReviewStatus } from "@/types";
 
@@ -24,24 +25,60 @@ const FRAMEWORK_INFO = {
 };
 
 export function CompliancePage() {
+  const { org } = useApp();
+  return <WorkspaceCompliance key={org.id} />;
+}
+
+function WorkspaceCompliance() {
   const { data, org, state, can, actions, user } = useApp();
   const toast = useToast();
   const [status, setStatus] = useState<ReviewStatus | "open" | "all">("open");
   const [dept, setDept] = useState("");
+  const [category, setCategory] = useState<ComplianceCategory | "">("");
   const [sel, setSel] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const info = FRAMEWORK_INFO[org.framework];
-  const reviewers = state.users.filter((u) => u.orgIds.includes(org.id) && u.status === "Active").map((u) => `${u.firstName} ${u.lastName}`);
+  const [serverReviewers, setServerReviewers] = useState<{ id: string; name: string }[]>([]);
+  const reviewers = state.live ? serverReviewers : state.users.filter((u) => u.orgIds.includes(org.id) && u.status === "Active").map((u) => {
+    const name = `${u.firstName} ${u.lastName}`;
+    return { id: name, name };
+  });
 
-  const items = useMemo(() => data.compliance.filter((c) => (status === "all" || (status === "open" ? c.status === "Requires Attention" || c.status === "Pending Review" : c.status === status)) && (!dept || c.department === dept))
-    .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.dueDate.localeCompare(b.dueDate)), [data.compliance, status, dept]);
+  const items = useMemo(() => data.compliance.filter((c) => (status === "all" || (status === "open" ? c.status === "Requires Attention" || c.status === "Pending Review" : c.status === status)) && (!dept || c.department === dept) && (!category || c.category === category))
+    .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || a.dueDate.localeCompare(b.dueDate)), [data.compliance, status, dept, category]);
   const current = data.compliance.find((c) => c.id === sel);
   const asset = current?.assetId ? data.assets.find((a) => a.id === current.assetId) : undefined;
   const depts = Array.from(new Set(data.compliance.map((c) => c.department)));
   const canReview = can("compliance:review");
+  useEffect(() => {
+    if (!state.live || !canReview) return;
+    const controller = new AbortController();
+    accountApi<{ id: string; name: string }[]>("/compliance/reviewers", undefined, "GET", org.id, controller.signal)
+      .then(rows => { if (!controller.signal.aborted) setServerReviewers(rows); })
+      .catch(error => { if (!controller.signal.aborted) toast.error("Could not load reviewers", error.message); });
+    return () => controller.abort();
+  }, [state.live, org.id, canReview]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const exportSummary = () => {
+  async function save(change: () => Promise<void>, message: string, after?: () => void) {
+    if (busy) return;
+    setBusy(true);
+    try { await change(); after?.(); toast.success(message); }
+    catch (error) { toast.error("Could not update review", error instanceof Error ? error.message : undefined); }
+    finally { setBusy(false); }
+  }
+
+  const exportSummary = async () => {
+    if (state.live) {
+      setExporting(true);
+      try {
+        downloadBlob(await exportCompliance(org.id), `AssetLink_Compliance_Review_${org.shortName}.csv`, "text/csv;charset=utf-8");
+        toast.success("Review summary exported");
+      } catch (error) { toast.error("Could not export review summary", error instanceof Error ? error.message : undefined); }
+      finally { setExporting(false); }
+      return;
+    }
     downloadCSV(`AssetLink_Compliance_Review_${org.shortName}.csv`, ["ID", "Title", "Category", "Status", "Severity", "Department", "Due", "Reviewer", "Asset", "Notes"],
       data.compliance.map((c) => [c.id, c.title, c.category, c.status, c.severity, c.department, c.dueDate, c.reviewer ?? "", c.assetId ?? "", c.notes.map((n) => `${n.user}: ${n.text}`).join(" | ")]));
     actions.logExport("Compliance", "Exported compliance review summary (CSV)");
@@ -51,7 +88,7 @@ export function CompliancePage() {
   return (
     <div className="space-y-6">
       <PageHeader title="Compliance Center" scene="water" description="Monitor review items that support accurate capital asset reporting. Automated indicators help prioritize review; confirm determinations with your auditor."
-        actions={<Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={exportSummary}>Export Review Summary</Button>} />
+        actions={<Button variant="secondary" icon={<Download className="h-4 w-4" />} loading={exporting} onClick={exportSummary}>Export All Review Items</Button>} />
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">
@@ -63,7 +100,7 @@ export function CompliancePage() {
               const pend = list.filter((x) => x.status === "Pending Review").length;
               const st: ReviewStatus = !list.length || list.every((x) => x.status === "Not Applicable") ? "Not Applicable" : att ? "Requires Attention" : pend ? "Pending Review" : "Reviewed";
               return (
-                <button key={c} onClick={() => setStatus("all")} className="flex items-center justify-between gap-3 rounded-xl border border-line px-4 py-3 text-left hover:border-line-strong">
+                <button key={c} type="button" aria-pressed={category === c} onClick={() => { setCategory(category === c ? "" : c); setStatus("all"); }} className={cn("flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left hover:border-line-strong", category === c ? "border-brand-500" : "border-line")}>
                   <div className="min-w-0"><div className="text-[13.5px] font-medium text-ink-900">{c}</div><div className="text-[12px] text-ink-500">{list.length} item{list.length === 1 ? "" : "s"}{att ? ` · ${att} need attention` : ""}{pend ? ` · ${pend} pending` : ""}</div></div>
                   <ReviewBadge status={st} />
                 </button>
@@ -92,6 +129,7 @@ export function CompliancePage() {
             { value: "Not Applicable", label: "Not Applicable" }, { value: "all", label: "All" },
           ]} />
           <div className="w-56 pb-2"><Select aria-label="Filter by department" className="h-9 text-[13px]" value={dept} onChange={(e) => setDept(e.target.value)}><option value="">All departments</option>{depts.map((d) => <option key={d}>{d}</option>)}</Select></div>
+          {category && <Button size="sm" variant="ghost" onClick={() => setCategory("")}>Clear category filter</Button>}
         </div>
         {items.length ? (
           <ul className="divide-y divide-line border-t border-line">
@@ -113,9 +151,9 @@ export function CompliancePage() {
 
       <Drawer open={!!current} onClose={() => setSel(null)} width="max-w-xl" title={current?.title ?? ""} description={current && <span className="flex flex-wrap gap-2 mt-1"><ReviewBadge status={current.status} /><SeverityBadge s={current.severity} /></span>}
         footer={current && canReview && (<>
-          {current.status !== "Requires Attention" && current.status !== "Reviewed" && <Button variant="secondary" onClick={() => { actions.setComplianceStatus(current.id, "Requires Attention"); toast.info("Marked as requiring attention"); }}>Requires attention</Button>}
-          {current.status !== "Reviewed" ? <Button icon={<CheckCircle2 className="h-4 w-4" />} loading={busy} onClick={async () => { setBusy(true); await request(() => actions.setComplianceStatus(current.id, "Reviewed")); setBusy(false); toast.success("Item marked as reviewed", current.title); }}>Mark as reviewed</Button>
-            : <Button variant="secondary" onClick={() => { actions.setComplianceStatus(current.id, "Pending Review"); toast.info("Item reopened"); }}>Reopen</Button>}
+          {current.status !== "Requires Attention" && current.status !== "Reviewed" && <Button variant="secondary" disabled={busy} onClick={() => save(() => actions.setComplianceStatus(current.id, "Requires Attention"), "Marked as requiring attention")}>Requires attention</Button>}
+          {current.status !== "Reviewed" ? <Button icon={<CheckCircle2 className="h-4 w-4" />} disabled={busy} onClick={() => save(() => actions.setComplianceStatus(current.id, "Reviewed"), "Item marked as reviewed")}>Mark as reviewed</Button>
+            : <Button variant="secondary" disabled={busy} onClick={() => save(() => actions.setComplianceStatus(current.id, "Pending Review"), "Item reopened")}>Reopen</Button>}
         </>)}>
         {current && (
           <div className="space-y-6">
@@ -132,11 +170,15 @@ export function CompliancePage() {
             {current.grantId && <Link href={`/grants/${current.grantId}`} className="inline-block text-[13px] font-medium text-brand-600 hover:underline">Open associated grant</Link>}
             <Field label="Reviewer" htmlFor="c-rev">
               <div className="flex gap-2">
-                <Select id="c-rev" disabled={!canReview} value={current.reviewer ?? ""} onChange={(e) => { actions.assignReviewer(current.id, e.target.value); toast.success("Reviewer assigned", e.target.value); }}>
-                  <option value="" disabled>Unassigned</option>
-                  {reviewers.map((r) => <option key={r}>{r}</option>)}
+                <Select id="c-rev" disabled={!canReview || busy} value={state.live ? current.reviewerId ?? "" : current.reviewer ?? ""} onChange={(e) => {
+                  const id = e.target.value;
+                  if (id) void save(() => actions.assignReviewer(current.id, id), "Reviewer assigned");
+                }}>
+                  <option value="" disabled>{current.reviewerId ? "Unassigned" : current.reviewer ?? "Unassigned"}</option>
+                  {state.live && current.reviewerId && !reviewers.some(r => r.id === current.reviewerId) && <option value={current.reviewerId}>{current.reviewer}</option>}
+                  {reviewers.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </Select>
-                {canReview && <Button variant="secondary" icon={<UserCheck className="h-4 w-4" />} onClick={() => { actions.assignReviewer(current.id, `${user.firstName} ${user.lastName}`); toast.success("Assigned to you"); }}>Me</Button>}
+                {canReview && <Button variant="secondary" disabled={busy} icon={<UserCheck className="h-4 w-4" />} onClick={() => save(() => actions.assignReviewer(current.id, state.live ? user.id : `${user.firstName} ${user.lastName}`), "Assigned to you")}>Me</Button>}
               </div>
             </Field>
             <section>
@@ -147,8 +189,8 @@ export function CompliancePage() {
               </ul>
               {canReview ? (
                 <div className="mt-3 space-y-2">
-                  <Textarea aria-label="Add a review note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Document evidence reviewed, conclusions or follow-up." />
-                  <Button size="sm" variant="secondary" icon={<MessageSquarePlus className="h-4 w-4" />} disabled={note.trim().length < 3} onClick={() => { actions.addComplianceNote(current.id, note.trim()); setNote(""); toast.success("Note added"); }}>Add note</Button>
+                  <Textarea aria-label="Add a review note" maxLength={2000} disabled={busy} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Document evidence reviewed, conclusions or follow-up." />
+                  <Button size="sm" variant="secondary" icon={<MessageSquarePlus className="h-4 w-4" />} disabled={busy || note.trim().length < 3} onClick={() => save(() => actions.addComplianceNote(current.id, note.trim()), "Note added", () => setNote(""))}>Add note</Button>
                 </div>
               ) : <div className="mt-3"><Alert tone="blue">Your role has read-only access to compliance items.</Alert></div>}
             </section>

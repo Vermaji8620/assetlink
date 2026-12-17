@@ -210,6 +210,7 @@ export interface ComplianceItem {
   department: string;
   dueDate: string;
   reviewer?: string;
+  reviewerId?: string;
   detail: string;
   notes: { date: string; user: string; text: string }[];
 }

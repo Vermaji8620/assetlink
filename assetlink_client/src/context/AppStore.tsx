@@ -585,21 +585,24 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Compliance ----------------
-    assignReviewer(id: string, reviewer: string) {
+    async assignReviewer(id: string, reviewer: string) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "assign", reviewerId: reviewer }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, reviewer } : x)) };
         return audit(next, { action: "Updated", recordType: "Compliance", recordId: id, department: c.department, description: `Assigned reviewer for "${c.title}"`, changes: [{ field: "Reviewer", from: c.reviewer ?? "Unassigned", to: reviewer }] });
       });
     },
-    addComplianceNote(id: string, text: string) {
+    async addComplianceNote(id: string, text: string) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "note", text }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, notes: [...x.notes, { date: nowISO(), user: actor(), text }] } : x)) };
         return audit(next, { action: "Updated", recordType: "Compliance", recordId: id, department: c.department, description: `Added review note to "${c.title}"` });
       });
     },
-    setComplianceStatus(id: string, status: ReviewStatus) {
+    async setComplianceStatus(id: string, status: ReviewStatus) {
+      if (get().live) { await writeRecords("/compliance/" + encodeURIComponent(id), { action: "status", status }, "PATCH"); return; }
       mutateOrg((d) => {
         const c = d.compliance.find((x) => x.id === id)!;
         const next = { ...d, compliance: d.compliance.map((x) => (x.id === id ? { ...x, status, reviewer: x.reviewer ?? actor() } : x)) };
@@ -783,6 +786,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const livePermissions: Permission[] = [
       "users:manage", "asset:write", "grant:write", "infrastructure:assess",
       "depreciation:run", "disposition:request", "disposition:approve",
+      "compliance:review", "report:generate",
     ];
     return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || livePermissions.includes(p)) && roleCan(s.role, p), actions };
   }, [state, actions]);
