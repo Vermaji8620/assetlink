@@ -6,7 +6,7 @@ import type { AppColumnDef } from "@/components/tables/DataTable";
 import { AlertTriangle, Archive, Check, CheckCircle2, ClipboardList, DollarSign, Hourglass, Plus, Send, X } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
 import { PageHeader, StatCard } from "@/components/layout/PageHeader";
-import { Alert, Button, Card, ConfirmDialog, Drawer, EmptyState, Tabs, Textarea } from "@/components/ui";
+import { Alert, Button, Card, Checkbox, ConfirmDialog, Drawer, EmptyState, Tabs, Textarea } from "@/components/ui";
 import { DataTable } from "@/components/tables/DataTable";
 import { DispositionBadge, useToast } from "@/components/feedback";
 import { DispositionModal } from "./DispositionModal";
@@ -27,6 +27,7 @@ export function DispositionsPage() {
   const [confirm, setConfirm] = useState<{ to: DispositionStatus; id: string } | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [grantAck, setGrantAck] = useState(false);
 
   const rows = useMemo<Row[]>(() => data.dispositions.map((d) => {
     const a = data.assets.find((x) => x.id === d.assetId)!;
@@ -47,12 +48,16 @@ export function DispositionsPage() {
   const transition = async () => {
     if (!confirm) return;
     setBusy(true);
-    await request(() => actions.transitionDisposition(confirm.id, confirm.to, note || undefined));
-    setBusy(false);
+    try {
+      await request(() => actions.transitionDisposition(confirm.id, confirm.to, note || undefined, grantAck));
+    } catch (error) {
+      toast.error("Could not update disposition", error instanceof Error ? error.message : undefined);
+      return;
+    } finally { setBusy(false); }
     const name = rows.find((r) => r.id === confirm.id)?.assetName;
     toast.success(confirm.to === "Completed" ? "Disposition completed" : confirm.to === "Approved" ? "Disposition approved" : confirm.to === "Rejected" ? "Disposition rejected" : "Submitted for review",
       confirm.to === "Completed" ? `${name} moved to the historical register as Disposed.` : name);
-    setConfirm(null); setNote("");
+    setConfirm(null); setNote(""); setGrantAck(false);
   };
 
   const columns = useMemo<AppColumnDef<Row>[]>(() => [
@@ -91,7 +96,7 @@ export function DispositionsPage() {
         footer={current && (() => {
           const n = nextAction(current);
           return (<>
-            {current.status === "Pending Review" && can("disposition:approve") && <Button variant="secondary" icon={<X className="h-4 w-4" />} onClick={() => setConfirm({ to: "Rejected", id: current.id })}>Reject</Button>}
+            {(current.status === "Pending Review" || current.status === "Approved") && can("disposition:approve") && <Button variant="secondary" icon={<X className="h-4 w-4" />} onClick={() => setConfirm({ to: "Rejected", id: current.id })}>Reject</Button>}
             {n && <Button disabled={!n.perm} title={n.perm ? undefined : "Not permitted for your role"} icon={n.to === "Pending Review" ? <Send className="h-4 w-4" /> : <Check className="h-4 w-4" />} onClick={() => setConfirm({ to: n.to, id: current.id })}>{n.label}</Button>}
             {!n && <Button variant="secondary" onClick={() => setSel(null)}>Close</Button>}
           </>);
@@ -135,12 +140,13 @@ export function DispositionsPage() {
         )}
       </Drawer>
 
-      <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} loading={busy} tone={confirm?.to === "Rejected" ? "danger" : "primary"}
+      <ConfirmDialog open={!!confirm} onClose={() => { if (!busy) { setConfirm(null); setNote(""); setGrantAck(false); } }} loading={busy} tone={confirm?.to === "Rejected" ? "danger" : "primary"}
         title={confirm?.to === "Completed" ? "Complete disposition?" : confirm?.to === "Approved" ? "Approve disposition?" : confirm?.to === "Rejected" ? "Reject disposition?" : "Submit for review?"}
         confirmLabel={confirm?.to === "Completed" ? "Complete disposition" : confirm?.to === "Approved" ? "Approve" : confirm?.to === "Rejected" ? "Reject" : "Submit"}
         body={<div className="space-y-3">
-          <p>{confirm?.to === "Completed" ? "The asset will be marked Disposed as of the proposed date, removed from active balances and preserved in the historical register. This sensitive financial action is recorded in the audit trail." : confirm?.to === "Rejected" ? "The asset will return to Active status." : "This status change is recorded in the audit trail."}</p>
+          <p>{confirm?.to === "Completed" ? "The asset will be marked Disposed as of the proposed date, removed from active balances and preserved in the historical register. This action is recorded in the audit trail." : confirm?.to === "Rejected" ? "The asset will return to its previous status." : "This status change is recorded in the audit trail."}</p>
           <label className="label" htmlFor="tr-note">Note (optional)</label>
+          {grant && confirm?.to === "Pending Review" && <Checkbox checked={grantAck} onChange={setGrantAck} label="I reviewed the grant’s disposition conditions." />}
           <Textarea id="tr-note" value={note} onChange={(e) => setNote(e.target.value)} />
         </div>}
         onConfirm={transition} />

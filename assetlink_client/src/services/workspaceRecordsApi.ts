@@ -1,12 +1,14 @@
 import { accountApi } from "./accountApi";
-import type { Asset, AssetDocument, ComplianceItem, ConditionAssessment, Grant } from "@/types";
+import type { Asset, AssetDocument, ComplianceItem, ConditionAssessment, DepreciationRun, Disposition, Grant } from "@/types";
 
 export async function loadWorkspaceRecords(orgId: string, signal?: AbortSignal) {
-  const [grants, infrastructure] = await Promise.all([
+  const [grants, infrastructure, runs, dispositions] = await Promise.all([
     accountApi<Grant[]>("/grants", undefined, "GET", orgId, signal),
     accountApi<{ assessments: ConditionAssessment[]; compliance: ComplianceItem[] }>("/infrastructure/assessments", undefined, "GET", orgId, signal),
+    accountApi<DepreciationRun[]>("/depreciation/runs", undefined, "GET", orgId, signal),
+    accountApi<Disposition[]>("/dispositions", undefined, "GET", orgId, signal),
   ]);
-  return { grants, ...infrastructure };
+  return { grants, ...infrastructure, runs, dispositions };
 }
 
 export interface RecordChanges {
@@ -14,6 +16,7 @@ export interface RecordChanges {
   grant?: Grant;
   assessment?: ConditionAssessment;
   issue?: ComplianceItem;
+  disposition?: Disposition;
 }
 
 export async function uploadDocument(orgId: string, parentType: "asset" | "grant", parentId: string, doc: AssetDocument) {

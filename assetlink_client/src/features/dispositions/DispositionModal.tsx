@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -28,7 +28,8 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export function DispositionModal({ open, onClose, assetId, onCreated }: { open: boolean; onClose: () => void; assetId?: string; onCreated?: (id: string) => void }) {
-  const { data, actions, user } = useApp();
+  const { data, actions, user, state } = useApp();
+  const operation = useRef<{ signature: string; id: string } | null>(null);
   const toast = useToast();
   const [docs, setDocs] = useState<AssetDocument[]>([]);
   const [submitting, setSubmitting] = useState<"draft" | "submit" | null>(null);
@@ -37,7 +38,7 @@ export function DispositionModal({ open, onClose, assetId, onCreated }: { open: 
     resolver: zodResolver(schema),
     defaultValues: { assetId: assetId ?? "", reason: "", method: "Sale", proposedDate: todayISO(), proceeds: 0, costs: 0, ack: false },
   });
-  useEffect(() => { if (open) { reset({ assetId: assetId ?? "", reason: "", method: "Sale", proposedDate: todayISO(), proceeds: 0, costs: 0, ack: false }); setDocs([]); } }, [open, assetId, reset]);
+  useEffect(() => { if (open) { reset({ assetId: assetId ?? "", reason: "", method: "Sale", proposedDate: todayISO(), proceeds: 0, costs: 0, ack: false }); setDocs([]); operation.current = null; } }, [open, assetId, reset]);
 
   const v = watch();
   const asset = data.assets.find((a) => a.id === v.assetId);
@@ -54,23 +55,33 @@ export function DispositionModal({ open, onClose, assetId, onCreated }: { open: 
   const submit = (mode: "draft" | "submit") => handleSubmit(async (vals) => {
     if (grant && mode === "submit" && !vals.ack) { setError("ack", { message: "Confirm the grant restriction review before submitting" }); return; }
     setSubmitting(mode);
-    const id = await request(() => actions.createDisposition({ ...vals, status: mode === "draft" ? "Draft" : "Pending Review", grantReviewAcknowledged: vals.ack || !grant }));
-    if (docs.length) actions.addAssetDocuments(vals.assetId, docs);
-    setSubmitting(null);
-    toast.success(mode === "draft" ? "Disposition saved as draft" : "Disposition submitted for review", `${asset?.name} is now pending disposition.`);
-    onCreated?.(id);
-    onClose();
+    try {
+      const input = { ...vals, status: mode === "draft" ? "Draft" as const : "Pending Review" as const, grantReviewAcknowledged: vals.ack || !grant };
+      const signature = JSON.stringify(input);
+      if (operation.current?.signature !== signature) operation.current = { signature, id: crypto.randomUUID() };
+      const id = await request(() => actions.createDisposition(input, operation.current!.id));
+      if (docs.length) {
+        try { await actions.addAssetDocuments(vals.assetId, docs); }
+        catch { toast.warning("Disposition saved", "Some attachments could not be uploaded. Retry from the asset’s Documents section."); }
+      }
+      toast.success(mode === "draft" ? "Disposition saved as draft" : "Disposition submitted for review", `${asset?.name} is now pending disposition.`);
+      onCreated?.(id);
+      onClose();
+    } catch (error) {
+      setError("root", { message: error instanceof Error ? error.message : "Could not save the disposition." });
+    } finally { setSubmitting(null); }
   })();
 
   return (
-    <Modal open={open} onClose={onClose} size="lg" title="Initiate Asset Disposition" description="Disposed assets remain in the historical register; nothing is permanently deleted."
+    <Modal open={open} onClose={() => { if (!submitting) onClose(); }} size="lg" title="Initiate Asset Disposition" description="Disposed assets remain in the historical register; nothing is permanently deleted."
       footer={<>
-        <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button variant="secondary" loading={submitting === "draft"} onClick={() => submit("draft")}>Save Draft</Button>
-        <Button loading={submitting === "submit"} onClick={() => submit("submit")}>Submit for Review</Button>
+        <Button variant="secondary" disabled={!!submitting} onClick={onClose}>Cancel</Button>
+        <Button variant="secondary" disabled={!!submitting} loading={submitting === "draft"} onClick={() => submit("draft")}>Save Draft</Button>
+        <Button disabled={!!submitting} loading={submitting === "submit"} onClick={() => submit("submit")}>Submit for Review</Button>
       </>}>
       <form className="grid gap-5 lg:grid-cols-[1fr_280px]" onSubmit={(e) => e.preventDefault()} noValidate>
         <div className="space-y-4">
+          {errors.root?.message && <Alert tone="red">{errors.root.message}</Alert>}
           <Field label="Asset" htmlFor="d-asset" error={errors.assetId?.message} required>
             <Select id="d-asset" invalid={!!errors.assetId} {...register("assetId")}>
               <option value="">Select an asset…</option>
@@ -91,7 +102,7 @@ export function DispositionModal({ open, onClose, assetId, onCreated }: { open: 
           </div>
           <div>
             <span className="label">Supporting documentation</span>
-            <FileDrop compact value={docs} onChange={setDocs} uploadedBy={`${user.firstName} ${user.lastName}`} />
+            <FileDrop compact keepFiles={state.live} disabled={!!submitting} value={docs} onChange={setDocs} uploadedBy={`${user.firstName} ${user.lastName}`} />
           </div>
           <div>
             <span className="label">Grant restriction review</span>

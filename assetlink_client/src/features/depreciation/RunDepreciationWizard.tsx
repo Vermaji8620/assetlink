@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, CircleAlert, Search } from "@/components/icons";
 import { previewDepreciation, useApp, type RunResult } from "@/context/AppStore";
@@ -9,16 +9,21 @@ import { useToast } from "@/components/feedback";
 import { isDepreciable, onBooks } from "@/lib/depreciation";
 import { latestPosted, openPeriod } from "@/lib/analytics";
 import { request, LATENCY } from "@/services/mockApi";
-import { addMonthsEnd, cn, fmtUSD, monthLabel } from "@/utils/format";
+import { addMonthsEnd, cn, fmtUSD, monthLabel, todayISO } from "@/utils/format";
 
 const STEPS = ["Period", "Scope", "Review", "Validation", "Confirm", "Results"];
 
 export function RunDepreciationWizard({ open, onClose, preselect }: { open: boolean; onClose: () => void; preselect?: string }) {
-  const { data, org, actions } = useApp();
+  const { data, org, actions, state } = useApp();
   const toast = useToast();
   const [step, setStep] = useState(0);
   const posted = latestPosted(data);
-  const periods = useMemo(() => [openPeriod(data), posted, addMonthsEnd(posted, -1)], [data, posted]);
+  const currentMonth = addMonthsEnd(todayISO(), 0);
+  const periods = useMemo(() => {
+    if (!state.live) return [openPeriod(data), posted, addMonthsEnd(posted, -1)];
+    return [...new Set([currentMonth, openPeriod(data), posted, addMonthsEnd(posted, -1)])]
+      .filter(period => period <= currentMonth);
+  }, [data, posted, state.live, currentMonth]);
   const [period, setPeriod] = useState(periods[0]);
   const [scope, setScope] = useState<"all" | "departments" | "assets">(preselect ? "assets" : "all");
   const [depts, setDepts] = useState<string[]>([]);
@@ -27,33 +32,50 @@ export function RunDepreciationWizard({ open, onClose, preselect }: { open: bool
   const [ack, setAck] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RunResult | null>(null);
+  const [serverPreview, setServerPreview] = useState<RunResult | null>(null);
+  const operation = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (open) { setStep(0); setPeriod(openPeriod(data)); setScope(preselect ? "assets" : "all"); setDepts([]); setPicked(preselect ? [preselect] : []); setAck(false); setResult(null); setQ(""); }
+    if (open) { setStep(0); setPeriod(periods[0]); setScope(preselect ? "assets" : "all"); setDepts([]); setPicked(preselect ? [preselect] : []); setAck(false); setResult(null); setQ(""); }
   }, [open, preselect]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const candidates = data.assets.filter((a) => a.status !== "Disposed" && a.status !== "Draft" && onBooks(a, period));
   const ids = scope === "all" ? candidates.map((a) => a.id) : scope === "departments" ? candidates.filter((a) => depts.includes(a.department)).map((a) => a.id) : picked;
-  const preview = useMemo(() => previewDepreciation(data, period, ids), [data, period, ids.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const preview = state.live ? serverPreview ?? { periodEnd: period, processed: [], skipped: [], amount: 0 } : previewDepreciation(data, period, ids);
   const invalid = preview.skipped.filter((s) => s.reason.startsWith("Missing"));
   const info = preview.skipped.filter((s) => !s.reason.startsWith("Missing"));
 
   const canNext = step === 1 ? ids.length > 0 : step === 4 ? ack && preview.processed.length > 0 : true;
+  const advance = async () => {
+    if (step !== 1 || !state.live) { setStep(step + 1); return; }
+    setRunning(true);
+    try {
+      setServerPreview(await actions.previewRun(period, ids));
+      operation.current = crypto.randomUUID();
+      setAck(false);
+      setStep(2);
+    } catch (error) {
+      toast.error("Could not preview depreciation", error instanceof Error ? error.message : undefined);
+    } finally { setRunning(false); }
+  };
   const run = async () => {
     setRunning(true);
-    const res = await request(() => actions.runDepreciation(period, ids, scope === "all" ? "All departments" : scope === "departments" ? depts.join(", ") : `${ids.length} selected assets`), LATENCY.slow);
-    setResult(res);
-    setRunning(false);
-    setStep(5);
-    toast.success("Depreciation run completed", `${fmtUSD(res.amount, true)} posted for ${monthLabel(period)}.`);
+    try {
+      const res = await request(() => actions.runDepreciation(period, ids, scope === "all" ? "All departments" : scope === "departments" ? depts.join(", ") : `${ids.length} selected assets`, preview.revision, operation.current), LATENCY.slow);
+      setResult(res);
+      setStep(5);
+      toast.success("Depreciation run completed", `${fmtUSD(res.amount, true)} posted for ${monthLabel(period)}.`);
+    } catch (error) {
+      toast.error("Could not post depreciation", error instanceof Error ? error.message : undefined);
+    } finally { setRunning(false); }
   };
 
   return (
-    <Modal open={open} onClose={onClose} size="lg" title="Run Depreciation" description={`${org.name} · Latest posted period: ${monthLabel(posted)}`}
+    <Modal open={open} onClose={() => { if (!running) onClose(); }} size="lg" title="Run Depreciation" description={`${org.name} · Latest posted period: ${monthLabel(posted)}`}
       footer={step < 5 ? (
         <>
-          <Button variant="ghost" onClick={step === 0 ? onClose : () => setStep((s) => s - 1)}>{step === 0 ? "Cancel" : "Back"}</Button>
-          {step < 4 && <Button disabled={!canNext} onClick={() => setStep((s) => s + 1)}>Continue</Button>}
+          <Button variant="ghost" disabled={running} onClick={step === 0 ? onClose : () => setStep((s) => s - 1)}>{step === 0 ? "Cancel" : "Back"}</Button>
+          {step < 4 && <Button disabled={!canNext} loading={running} onClick={advance}>Continue</Button>}
           {step === 4 && <Button disabled={!canNext} loading={running} onClick={run}>Post depreciation</Button>}
         </>
       ) : <><Button variant="secondary" href="/depreciation/schedules" onClick={onClose}>View schedules</Button><Button onClick={onClose}>Done</Button></>}>
@@ -70,11 +92,11 @@ export function RunDepreciationWizard({ open, onClose, preselect }: { open: bool
         <div className="space-y-4">
           <h3 className="text-[15px] font-semibold">Select fiscal period</h3>
           <div className="grid gap-2">
-            {periods.map((p, i) => (
+            {periods.map((p) => (
               <label key={p} className={cn("flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3", period === p ? "border-brand-400 bg-brand-50/50 ring-1 ring-brand-400" : "border-line hover:border-line-strong")}>
                 <input type="radio" name="period" className="accent-brand-500" checked={period === p} onChange={() => setPeriod(p)} />
-                <span className="flex-1"><span className="block text-[14px] font-medium">{monthLabel(p)}</span><span className="block text-[12.5px] text-ink-500">{i === 0 ? "Open period — next period to post" : "Posted period — catches up assets that are behind"}</span></span>
-                {i === 0 && <Badge tone="blue">Open</Badge>}
+                <span className="flex-1"><span className="block text-[14px] font-medium">{monthLabel(p)}</span><span className="block text-[12.5px] text-ink-500">{p > posted ? "Open period" : "Catch up assets with unposted amounts"}</span></span>
+                {p > posted && <Badge tone="blue">Open</Badge>}
               </label>
             ))}
           </div>

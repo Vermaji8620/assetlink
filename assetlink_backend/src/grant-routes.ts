@@ -126,6 +126,7 @@ function allocation(unlink: boolean) {
       const asset = await records(db).findOne({ orgId: scope.org._id, id: assetId }, { session });
       if (!asset) throw new AuthError(404, "ASSET_NOT_FOUND", "Asset not found.");
       if (asset.status === "Disposed" || asset.status === "Draft") throw conflictingAsset("Use a registered, undisposed asset.");
+      if (asset.status === "Pending Disposition") throw conflictingAsset("Grant allocations cannot change during a pending disposition.");
       if (asset.grantId && asset.grantId !== id) throw conflictingAsset("This asset is linked to a different grant.");
       const previous = asset.grantAmountCents ?? 0;
       if (previous === cents) return { asset: publicAsset(asset), grant: publicGrant(grant) };
