@@ -23,7 +23,9 @@ export interface Organization {
   categories: AssetCategory[];
   departments: string[];
   logoInitials: string;
-  logoUrl?: string; // small data URL from the logo upload
+  logoUrl?: string | null;
+  settingsRevision?: number;
+  financialSettingsLocked?: boolean;
 }
 
 export type Role =

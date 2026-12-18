@@ -84,6 +84,7 @@ infrastructureRouter.post("/infrastructure/:id/assessments", json({ limit: "16kb
     await db.collection("assetEvents").insertOne({ orgId, actorId: scope.userId, user: scope.actor,
       timestamp: recordedAt, action: "Created", recordType: "Assessment", recordId: _id,
       department: asset.department, description: "Recorded condition assessment for " + asset.name + " (score " + score + ")",
+      ...(latest._id === _id && asset.targetCondition && score < asset.targetCondition ? { notificationKind: "below-target", notificationRecordId: issueId } : {}),
     }, { session });
     return { asset: publicAsset(updated), assessment: publicAssessment(row), issue: publicIssue(await issues(db).findOne({ _id: issueId }, { session })) };
   });

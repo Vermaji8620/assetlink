@@ -76,7 +76,15 @@ export function operationKey(value: unknown) {
   return value.toLowerCase();
 }
 
-async function createRecord(db: Db, scope: Workspace, fields: AssetFields, key: string, session: ClientSession) {
+async function guardWorkspaceConfiguration(db: Db, scope: Workspace, session: ClientSession) {
+  const revision = scope.org.settingsRevision;
+  const matched = await organizations(db).updateOne({
+    _id: scope.org._id, settingsRevision: revision ?? { $exists: false },
+  }, { $inc: { configurationUseRevision: 1 } }, { session });
+  if (!matched.matchedCount) throw conflictingAsset("Workspace settings changed. Refresh and try again.");
+}
+
+async function createRecord(db: Db, scope: Workspace, fields: AssetFields, key: string, session: ClientSession, configurationGuarded = false) {
   const _id = digest(JSON.stringify([scope.org._id, scope.userId, key]));
   const createFingerprint = digest(JSON.stringify(fields));
   const existing = await records(db).findOne({ _id, orgId: scope.org._id }, { session });
@@ -84,6 +92,7 @@ async function createRecord(db: Db, scope: Workspace, fields: AssetFields, key: 
     if (existing.createFingerprint !== createFingerprint) throw conflictingAsset("This request was already used for different asset data.");
     return existing;
   }
+  if (!configurationGuarded) await guardWorkspaceConfiguration(db, scope, session);
   const year = fields.acquisitionDate.slice(0, 4);
   const counter = await db.collection<{ _id: string; sequence: number }>("assetCounters").findOneAndUpdate(
     { _id: scope.org._id + ":" + year }, { $inc: { sequence: 1 } }, { upsert: true, returnDocument: "after", session },
@@ -170,6 +179,9 @@ assetRouter.patch("/assets/:id", json({ limit: "16kb" }), scoped(async (db, scop
     if (previous.status === "Disposed") throw conflictingAsset("Disposed assets cannot be edited.");
     if (previous.updatedAt !== revision) throw conflictingAsset("This asset changed. Refresh before editing it again.");
     const fields = assetFields({ ...input, fundingSource: input.fundingSource === "Grant" && previous.grantId ? previous.fundingSource : input.fundingSource }, scope.org);
+    if (fields.department !== previous.department || fields.category !== previous.category || fields.method !== previous.method) {
+      await guardWorkspaceConfiguration(db, scope, session);
+    }
     if (previous.depreciationEntries?.length && (["acquisitionDate", "inServiceDate", "acquisitionCents", "additionalCents", "salvageCents", "usefulLifeYears", "method", "decliningRate", "totalUnits"] as const).some(key => previous[key] !== fields[key])) {
       throw conflictingAsset("Depreciation settings cannot be changed after posting.");
     }
@@ -232,9 +244,10 @@ assetRouter.post("/assets/import", json({ limit: "384kb" }), scoped(async (db, s
       return previous;
     }
     const assetIds: string[] = [];
+    if (rows.some(row => row.fields)) await guardWorkspaceConfiguration(db, scope, session);
     for (const row of rows) {
       if (row.fields) {
-        const asset = await createRecord(db, scope, row.fields, key + ":" + row.row, session);
+        const asset = await createRecord(db, scope, row.fields, key + ":" + row.row, session, true);
         assetIds.push(asset.id);
       }
     }

@@ -16,7 +16,7 @@ import { ROLE_DESCRIPTIONS, ROLE_PERMISSIONS } from "@/lib/permissions";
 import type { Role } from "@/types";
 
 const ROLES: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant", "Auditor"];
-const profileSchema = z.object({ firstName: z.string().trim().min(1, "Enter a first name"), lastName: z.string().trim().min(1, "Enter a last name"), title: z.string().trim().min(2, "Enter a job title"), department: z.string().trim().min(2, "Enter a department") });
+const profileSchema = z.object({ firstName: z.string().trim().min(1, "Enter a first name"), lastName: z.string().trim().min(1, "Enter a last name"), title: z.string().trim().min(2, "Enter a job title"), department: z.string().trim().min(1, "Enter a department") });
 const pwSchema = z.object({ current: z.string().min(1, "Enter your current password"), next: passwordSchema, confirm: z.string() }).refine((v) => v.next === v.confirm, { path: ["confirm"], message: "Passwords do not match" });
 
 export function ProfilePage() {
@@ -66,7 +66,12 @@ export function ProfilePage() {
                   <Field label="Last name" htmlFor="p-last" error={p.formState.errors.lastName?.message} required><Input id="p-last" invalid={!!p.formState.errors.lastName} {...p.register("lastName")} /></Field>
                   <Field label="Email address" htmlFor="p-email" hint="Contact your administrator to change your sign-in email."><Input id="p-email" value={user.email} readOnly /></Field>
                   <Field label="Job title" htmlFor="p-title" error={p.formState.errors.title?.message} required><Input id="p-title" invalid={!!p.formState.errors.title} {...p.register("title")} /></Field>
-                  <Field label="Department" htmlFor="p-dept" error={p.formState.errors.department?.message} required><Input id="p-dept" invalid={!!p.formState.errors.department} {...p.register("department")} /></Field>
+                  <Field label="Department" htmlFor="p-dept" error={p.formState.errors.department?.message} required>
+                    <Select id="p-dept" invalid={!!p.formState.errors.department} {...p.register("department")}>
+                      {!org.departments.includes(user.department) && <option>{user.department}</option>}
+                      {org.departments.map(department => <option key={department}>{department}</option>)}
+                    </Select>
+                  </Field>
                 </div>
               </div>
               <div className="flex justify-end gap-2 border-t border-line px-6 py-4"><Button type="button" variant="ghost" disabled={!p.formState.isDirty} onClick={() => p.reset()}>Discard</Button><Button type="submit" disabled={!p.formState.isDirty} loading={p.formState.isSubmitting}>Save profile</Button></div>
@@ -90,10 +95,9 @@ export function ProfilePage() {
         <div className="space-y-6">
           <Card className="p-5">
             <h2 className="text-[15px] font-semibold">Role & access</h2>
-            <div className="mt-3 flex items-center gap-2"><Badge tone="blue">{role}</Badge>{role !== user.role && <span className="text-[12px] text-ink-500">Previewing role (account role: {user.role})</span>}</div>
+            <div className="mt-3 flex items-center gap-2"><Badge tone="blue">{role}</Badge></div>
             <p className="mt-2 text-[13px] text-ink-500">{ROLE_DESCRIPTIONS[role]}</p>
             <ul className="mt-3 flex flex-wrap gap-1.5">{ROLE_PERMISSIONS[role].map((x) => <li key={x}><Badge>{x}</Badge></li>)}</ul>
-            {!state.live && <div className="mt-4"><label className="label" htmlFor="pr-role"><Shuffle className="inline h-3.5 w-3.5 mr-1" />View as role</label><Select id="pr-role" value={role} onChange={(e) => { actions.setRole(e.target.value as Role); toast.info(`Now viewing as ${e.target.value}`); }}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></div>}
           </Card>
           <Card className="p-5 space-y-5">
             <h2 className="text-[15px] font-semibold">Display preferences</h2>

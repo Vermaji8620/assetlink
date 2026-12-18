@@ -101,9 +101,18 @@ async function cleanupExpiredUploads(db: Db) {
     expiresAt: { $lte: new Date() }, key: { $exists: false }, state: { $exists: true },
   }).limit(25).toArray();
   for (const upload of expired) {
-    if (upload.fileId) await purgeGridFile(db, upload.fileId);
-    await parts(db).deleteMany({ uploadId: upload._id });
-    await uploads(db).deleteOne({ _id: upload._id, expiresAt: upload.expiresAt, key: { $exists: false } });
+    await runWrite(db, async session => {
+      const claimed = await uploads(db).findOneAndDelete({
+        _id: upload._id, expiresAt: upload.expiresAt, key: { $exists: false },
+        state: { $in: ["pending", "uploading", "stored"] },
+      }, { session });
+      if (!claimed) return;
+      if (claimed.fileId) {
+        await files(db).deleteOne({ _id: claimed.fileId }, { session });
+        await chunks(db).deleteMany({ files_id: claimed.fileId }, { session });
+      }
+      await parts(db).deleteMany({ uploadId: claimed._id }, { session });
+    });
   }
   const removed = await uploads(db).find({ removedAt: { $exists: true }, storageCleanedAt: { $exists: false }, fileId: { $exists: true } }).limit(25).toArray();
   for (const upload of removed) {
@@ -162,8 +171,8 @@ documentRouter.put("/uploads/:id/content", raw({ type: "application/octet-stream
   const upload = await uploads(db).findOne(filter);
   if (!upload || upload.removedAt) throw missing();
   await loadParent(db, scope, upload.parentType, upload.parentId, true);
-  if (!upload.expiresAt || upload.expiresAt <= new Date()) throw conflictingAsset("This upload expired. Select the file again.");
   if (upload.state === "attached") { res.status(204).end(); return; }
+  if (!upload.expiresAt || upload.expiresAt <= new Date()) throw conflictingAsset("This upload expired. Select the file again.");
   const contentType = req.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
   if (contentType !== "application/octet-stream") throw invalidAsset("Upload chunks as application/octet-stream.");
   if (!upload.fileId) throw unavailable();
@@ -188,6 +197,8 @@ documentRouter.put("/uploads/:id/content", raw({ type: "application/octet-stream
   await runWrite(db, async session => {
     const current = await uploads(db).findOne(filter, { session });
     if (!current || current.removedAt || !current.fileId?.equals(upload.fileId!)) throw missing();
+    if (current.state === "attached") return;
+    if (!current.expiresAt || current.expiresAt <= new Date()) throw conflictingAsset("This upload expired. Select the file again.");
     const part = await parts(db).findOne(partFilter, { session });
     if (part) {
       if (part.hash !== hash || part.size !== body.length) throw conflictingAsset("This upload chunk was already used for different content.");
@@ -217,6 +228,7 @@ documentRouter.post("/uploads/:id/complete", scoped(async (db, scope, req, res) 
     const current = await uploads(db).findOne(filter, { session });
     if (!current || current.removedAt) throw missing();
     if (current.state === "attached") return;
+    if (!current.expiresAt || current.expiresAt <= new Date()) throw conflictingAsset("This upload expired. Select the file again.");
     if (current.nextChunk !== expectedParts || current.uploadedBytes !== current.size || !current.fileId?.equals(upload.fileId!)) throw conflictingAsset("The upload is no longer available. Select the file again.");
     const count = await chunks(db).countDocuments({ files_id: current.fileId }, { session });
     const expectedGridChunks = Math.ceil(current.size / gridChunkSize);

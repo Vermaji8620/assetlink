@@ -1,5 +1,17 @@
 # AssetLink API
 
+## Phase 7 setup and manual checks
+
+Use the existing **SyntaxMedia** and **Butterflow Media** workspaces. In the backend's local environment, point `MONGODB_URI` and `MONGODB_DB` to the intended shared database. Run `npm run db:setup` to apply indexes, then start the backend and client with `npm run dev` in their respective folders. Sign in with an existing account. Workspace access follows existing memberships.
+
+1. **Workspace switcher.** With an account that belongs to both organizations, switch between SyntaxMedia and Butterflow Media. Confirm each workspace displays its own records, settings, and notifications.
+2. **Settings.** Open Settings as an administrator and verify the displayed values against the workspace's existing settings. Make an unsaved edit, click **Discard**, and confirm the original value returns. With an existing Auditor account, verify Settings is unavailable. A workspace with posted financial history should have its fiscal year and framework locked.
+3. **Notifications.** Compare the bell and inbox for each workspace. Check existing read badges, and compare the administrator and Auditor views if both accounts are already available. Workspace activity determines which notifications appear, so an empty inbox is valid.
+4. **Fiscal years.** Compare the dashboard and posted schedules across years with existing records. Confirm reports and totals already saved for each workspace remain scoped to that workspace. Generating or exporting a report records activity, so use existing report history for this read-only pass.
+5. **Sign-in.** Sign out and confirm there are no demo credentials or demo sign-in options. Verify `/explore` redirects to sign-in.
+
+Saving settings, marking notifications read, and changing preferences write to the shared database. Verify those persistence paths on a separate test database if existing data must stay untouched.
+
 The API runs on Node.js 24 with Express and the native MongoDB driver. Its endpoints are under `/api/v1`.
 
 ## Local setup

@@ -1,5 +1,6 @@
 import { Router, json } from "express";
 import type { ClientSession, Db } from "mongodb";
+import { lockFinancialSettings } from "./auth-data.ts";
 import { dateValue, textValue, money, objectValue, invalidAsset, conflictingAsset } from "./asset-input.ts";
 import { AuthError, digest } from "./auth-security.ts";
 import { records, publicAsset, nextRevision, operationKey, runWrite, scoped, type AssetRecord, type Workspace } from "./asset-routes.ts";
@@ -86,7 +87,7 @@ async function preview(db: Db, scope: Workspace, input: RequestRun, session?: Cl
     entries.set(id, plan);
     processed.push({ id, name, amount: cents / 100 });
   }
-  const revision = digest(JSON.stringify([input.periodEnd, assets.map(a => [a.id, a.updatedAt]), processed, skipped]));
+  const revision = digest(JSON.stringify([scope.org.framework, scope.org.fiscalYearStartMonth, input.periodEnd, assets.map(a => [a.id, a.updatedAt]), processed, skipped]));
   return { assets, entries, result: { periodEnd: input.periodEnd, processed, skipped, amount: total / 100, revision } };
 }
 
@@ -96,8 +97,8 @@ function publicRun(run: Run) {
   const { periodEnd, amount, processed, skipped } = run.result;
   return { id: run._id, periodEnd, label: periodEnd.slice(0, 7), amount, assetCount: processed.length, skipped: skipped.length, runAt: run.runAt, runBy: run.runBy, scope: run.scope };
 }
-function audit(db: Db, scope: Workspace, session: ClientSession, recordType: string, recordId: string, action: string, description: string) {
-  return db.collection("assetEvents").insertOne({ orgId: scope.org._id, actorId: scope.userId, user: scope.actor, timestamp: new Date().toISOString(), recordType, recordId, action, description }, { session });
+function audit(db: Db, scope: Workspace, session: ClientSession, recordType: string, recordId: string, action: string, description: string, notificationKind?: string) {
+  return db.collection("assetEvents").insertOne({ orgId: scope.org._id, actorId: scope.userId, user: scope.actor, timestamp: new Date().toISOString(), recordType, recordId, action, description, ...(notificationKind ? { notificationKind } : {}) }, { session });
 }
 
 financeRouter.get("/depreciation/runs", scoped(async (db, scope, _req, res) => {
@@ -124,6 +125,7 @@ financeRouter.post("/depreciation/runs", parse, scoped(async (db, scope, req, re
     const plan = await preview(db, scope, fields, session);
     if (plan.result.revision !== revision) throw conflictingAsset("Assets have changed. Review a fresh preview before posting.");
     if (!plan.entries.size) throw conflictingAsset("There are no eligible assets to post.");
+    await lockFinancialSettings(db, scope.org, session);
     for (const asset of plan.assets) {
       const entries = plan.entries.get(asset.id);
       if (entries) await records(db).updateOne({ _id: asset._id }, {
@@ -185,7 +187,7 @@ financeRouter.post("/dispositions", parse, scoped(async (db, scope, req, res) =>
       requestedBy: scope.actor, history: [{ date, status, user: scope.actor }] };
     const updated = await records(db).findOneAndUpdate({ _id: asset._id }, { $set: { status: "Pending Disposition", updatedAt: nextRevision(asset.updatedAt) } }, { session, returnDocument: "after" });
     await dispositions(db).insertOne(row, { session });
-    await audit(db, scope, session, "Disposition", _id, "Created", "Created disposition for " + assetId);
+    await audit(db, scope, session, "Disposition", _id, "Created", "Created disposition for " + assetId, status === "Pending Review" ? "awaiting-review" : undefined);
     return { disposition: publicDisposition(row), asset: publicAsset(updated!) };
   });
   res.status(201).json(result);
@@ -212,6 +214,7 @@ financeRouter.patch("/dispositions/:id", parse, scoped(async (db, scope, req, re
       row.grantReviewAcknowledged = true;
     }
     if (status === "Completed") {
+      await lockFinancialSettings(db, scope.org, session);
       if (row.proposedDate > today() || row.proposedDate < asset.acquisitionDate || (asset.depreciationEntries?.length && row.proposedDate < asset.depreciatedThrough)) throw conflictingAsset("The disposal date must have occurred and be on or after acquisition and the last depreciation posting.");
       const cost = gross(asset);
       const accumulated = (asset.depreciationEntries ?? []).reduce((sum, entry) => sum + entry.cents, 0);
@@ -228,7 +231,7 @@ financeRouter.patch("/dispositions/:id", parse, scoped(async (db, scope, req, re
     row.status = status;
     row.history.push({ date: new Date().toISOString(), status, user: scope.actor, ...(note ? { note } : {}) });
     await dispositions(db).replaceOne({ _id: row._id }, row, { session });
-    await audit(db, scope, session, "Disposition", row._id, status === "Pending Review" || status === "Rejected" ? "Updated" : status, status + " disposition for " + row.assetId);
+    await audit(db, scope, session, "Disposition", row._id, status === "Pending Review" || status === "Rejected" ? "Updated" : status, status + " disposition for " + row.assetId, status === "Pending Review" ? "awaiting-review" : undefined);
     return { disposition: publicDisposition(row), asset: publicAsset(asset) };
   });
   res.json(result);

@@ -5,7 +5,7 @@ import type {
   AppNotification, Asset, AssetDocument, AuditEntry, ComplianceItem, ConditionAssessment, DepreciationRun, Disposition, DispositionStatus,
   Grant, NotificationPrefs, Organization, OrgData, ReviewStatus, Role, Session, User,
 } from "@/types";
-import { buildGovData, buildNpData, DEMO_EMAIL, DEMO_PASSWORD, emptyOrgData, GOV_ID, NP_ID, users as seedUsers } from "@/data/seed";
+import { emptyOrgData } from "@/data/seed";
 import { accumulatedAt, depreciableBase, grossCost, isDepreciable, monthsInService, onBooks, postedAccumulated, toCalc } from "@/lib/depreciation";
 import { availableFiscalYears, fyOf, latestPosted } from "@/lib/analytics";
 import { can as roleCan, type Permission } from "@/lib/permissions";
@@ -35,8 +35,8 @@ export interface AppState {
 function initialState(): AppState {
   return {
     version: VERSION,
-    orgs: { [GOV_ID]: buildGovData(), [NP_ID]: buildNpData() },
-    users: seedUsers.map((u) => ({ ...u })),
+    orgs: {},
+    users: [],
     session: null,
     fiscalYear: {},
     notificationPrefs: { depreciation: true, compliance: true, grants: true, reports: true, email: false },
@@ -50,17 +50,8 @@ function loadState(): AppState {
     if (!raw) return initialState();
     const previous = JSON.parse(raw) as AppState;
     if (previous.version !== VERSION && previous.version !== 4) return initialState();
-    const demo = initialState();
-    const orgs = { [GOV_ID]: previous.orgs[GOV_ID] ?? demo.orgs[GOV_ID], [NP_ID]: previous.orgs[NP_ID] ?? demo.orgs[NP_ID] };
-    const users = previous.users.filter((user) => user.orgIds.some((id) => id === GOV_ID || id === NP_ID));
-    const session = previous.session;
-    const validSession = session
-      && (session.orgId === GOV_ID || session.orgId === NP_ID)
-      && users.some((user) => user.id === session.userId && user.orgIds.includes(session.orgId))
-      && (session.remember || !!sessionStorage.getItem(TAB_KEY));
     return {
-      ...demo, orgs, users, session: validSession ? session : null,
-      fiscalYear: previous.fiscalYear, notificationPrefs: previous.notificationPrefs, sidebarCollapsed: previous.sidebarCollapsed,
+      ...initialState(), fiscalYear: previous.fiscalYear ?? {}, sidebarCollapsed: previous.sidebarCollapsed ?? false,
     };
   } catch {
     return initialState();
@@ -157,6 +148,33 @@ function createActions(set: SetState, get: () => AppState) {
   const setAsset = (d: OrgData, id: string, fn: (a: Asset) => Asset): OrgData => ({ ...d, assets: d.assets.map((a) => (a.id === id ? fn(a) : a)) });
 
   let latestActivityRequest = 0;
+  let switchingWorkspace = false;
+  let latestNotificationRequest = 0;
+  let notificationWrites: Promise<void> = Promise.resolve();
+  let pendingNotificationWrites = 0;
+  async function syncNotifications(active: Session, path = "/notifications", data?: object, method = "GET", signal?: AbortSignal) {
+    const sameSession = () => {
+      const current = get().session;
+      return current?.orgId === active.orgId && current.userId === active.userId && current.signedInAt === active.signedInAt;
+    };
+    const load = async () => {
+      if (!sameSession() || signal?.aborted) return;
+      const sequence = ++latestNotificationRequest;
+      const result = await accountApi<{ notifications: AppNotification[]; notificationPrefs: NotificationPrefs }>(path, data, method, active.orgId, signal);
+      if (signal?.aborted || sequence !== latestNotificationRequest || !sameSession()) return;
+      set(state => ({ ...state, notificationPrefs: result.notificationPrefs, orgs: { ...state.orgs, [active.orgId]: {
+        ...state.orgs[active.orgId], notifications: result.notifications,
+      } } }));
+    };
+    if (method === "GET") {
+      if (pendingNotificationWrites) await notificationWrites;
+      return load();
+    }
+    pendingNotificationWrites++;
+    const task = notificationWrites.then(load).finally(() => { pendingNotificationWrites--; });
+    notificationWrites = task.catch(() => {});
+    return task;
+  }
   function updateRegister(active: Session, assets: Asset[]) {
     const sameWorkspace = () => get().session?.orgId === active.orgId && get().session?.userId === active.userId;
     if (!sameWorkspace()) return;
@@ -175,6 +193,7 @@ function createActions(set: SetState, get: () => AppState) {
       if (!sameWorkspace() || request !== latestActivityRequest) return;
       set((state) => ({ ...state, orgs: { ...state.orgs, [active.orgId]: { ...state.orgs[active.orgId], audit } } }));
     }).catch(() => {});
+    void syncNotifications(active).catch(() => {});
   }
 
   function applyRecordChanges(active: Session, changes: RecordChanges) {
@@ -201,6 +220,7 @@ function createActions(set: SetState, get: () => AppState) {
     const active = session();
     const changes = await accountApi<RecordChanges>(path, input, method, active.orgId);
     applyRecordChanges(active, changes);
+    if (!changes.asset) void syncNotifications(active).catch(() => {});
     return changes;
   }
 
@@ -223,21 +243,12 @@ function createActions(set: SetState, get: () => AppState) {
   return {
     async signIn(email: string, password: string, remember: boolean) {
       try {
-        if (email.trim().toLowerCase() === DEMO_EMAIL && password === DEMO_PASSWORD) {
-          await this.demoSignIn();
-          return { ok: true as const, onboarding: false };
-        }
         const result = await loadAccount("/auth/sign-in", { email, password, remember });
         return { ok: true as const, onboarding: !result.session.orgId };
       } catch (error) {
         if (error instanceof AccountApiError && error.code === "EMAIL_UNVERIFIED") return { ok: false as const, error: "verify" };
         return { ok: false as const, error: message(error) };
       }
-    },
-    async demoSignIn(role?: Role) {
-      if (get().live) await accountApi("/auth/sign-out", {});
-      sessionStorage.setItem(TAB_KEY, "1");
-      set(() => ({ ...loadState(), authUnavailable: false, session: { userId: "usr-sarah", orgId: GOV_ID, role: role ?? "Finance Director", remember: true, signedInAt: nowISO() } }));
     },
     async signOut() {
       if (get().live) await accountApi("/auth/sign-out", {});
@@ -267,11 +278,19 @@ function createActions(set: SetState, get: () => AppState) {
       await loadAccount("/onboarding/complete", cfg);
     },
     async switchOrg(orgId: string) {
-      if (get().live) { await loadAccount("/auth/switch-organization", { orgId }); return; }
+      if (get().live) {
+        if (switchingWorkspace) throw new Error("A workspace switch is already in progress.");
+        const active = session();
+        switchingWorkspace = true;
+        try {
+          const snapshot = await accountApi<AccountWorkspace>("/auth/switch-organization", { orgId });
+          const current = get().session;
+          if (current?.userId !== active.userId || current.signedInAt !== active.signedInAt) return;
+          set(state => applyAccount(state, snapshot));
+        } finally { switchingWorkspace = false; }
+        return;
+      }
       set((s) => (s.session ? { ...s, session: { ...s.session, orgId } } : s));
-    },
-    setRole(role: Role) {
-      set((s) => (s.session && !s.live ? { ...s, session: { ...s.session, role } } : s));
     },
     setFiscalYear(fy: number) {
       set((s) => (s.session ? { ...s, fiscalYear: { ...s.fiscalYear, [s.session.orgId]: fy } } : s));
@@ -279,7 +298,20 @@ function createActions(set: SetState, get: () => AppState) {
     toggleSidebar() {
       set((s) => ({ ...s, sidebarCollapsed: !s.sidebarCollapsed }));
     },
-    updateOrg(patch: Partial<Organization>, label = "Updated organization settings") {
+    async updateOrg(patch: Partial<Organization>, label = "Updated organization settings") {
+      if (get().live) {
+        const active = session();
+        const current = get().orgs[active.orgId].org;
+        const changes = Object.fromEntries((Object.keys(patch) as (keyof Organization)[])
+          .filter(key => JSON.stringify(patch[key]) !== JSON.stringify(current[key]))
+          .map(key => [key, patch[key]]));
+        if (!Object.keys(changes).length) return;
+        const org = await accountApi<Organization>("/workspace/settings", { ...changes, revision: current.settingsRevision ?? 0 }, "PATCH", active.orgId);
+        if (get().session?.orgId === active.orgId && get().session?.userId === active.userId) {
+          set(state => ({ ...state, orgs: { ...state.orgs, [org.id]: { ...state.orgs[org.id], org } } }));
+        }
+        return;
+      }
       mutateOrg((d) => {
         const changes = Object.entries(patch)
           .filter(([k, v]) => JSON.stringify((d.org as unknown as Record<string, unknown>)[k]) !== JSON.stringify(v))
@@ -611,14 +643,25 @@ function createActions(set: SetState, get: () => AppState) {
     },
 
     // ---------------- Notifications ----------------
-    markRead(id: string) {
+    async refreshNotifications(signal?: AbortSignal) {
+      const active = get().session;
+      if (active?.orgId && get().live) await syncNotifications(active, "/notifications", undefined, "GET", signal);
+    },
+    async markRead(id: string) {
+      if (get().live) return syncNotifications(session(), "/notifications/read", { ids: [id] }, "POST");
       mutateOrg((d) => ({ ...d, notifications: d.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) }));
     },
-    markAllRead() {
+    async markAllRead() {
+      if (get().live) {
+        const active = session();
+        const ids = get().orgs[active.orgId].notifications.filter(item => !item.read).map(item => item.id);
+        return syncNotifications(active, "/notifications/read", { ids }, "POST");
+      }
       mutateOrg((d) => ({ ...d, notifications: d.notifications.map((n) => ({ ...n, read: true })) }));
     },
-    setNotificationPrefs(p: NotificationPrefs) {
-      set((s) => ({ ...s, notificationPrefs: p }));
+    async setNotificationPrefs(p: Partial<NotificationPrefs>) {
+      if (get().live) return syncNotifications(session(), "/notifications/preferences", p, "PATCH");
+      set((s) => ({ ...s, notificationPrefs: { ...s.notificationPrefs, ...p } }));
     },
 
     // ---------------- Users ----------------
@@ -679,19 +722,6 @@ function createActions(set: SetState, get: () => AppState) {
       mutateOrg((d) => audit(d, { action: "Exported", recordType, recordId: "export", description }));
     },
 
-    // ---------------- Demo ----------------
-    resetDemo() {
-      if (get().live) return;
-      const keep = get().session;
-      const fresh = initialState();
-      set(() => ({ ...fresh, session: keep && fresh.users.some((u) => u.id === keep.userId) ? { ...keep, orgId: fresh.orgs[keep.orgId] ? keep.orgId : GOV_ID } : null }));
-    },
-    reloadSampleAssets() {
-      mutateOrg((d) => {
-        const sample = d.org.id === NP_ID ? buildNpData() : buildGovData();
-        return audit({ ...d, assets: sample.assets, assessments: sample.assessments, grants: sample.grants, dispositions: sample.dispositions, runs: sample.runs }, { action: "Updated", recordType: "Settings", recordId: d.org.id, description: "Reloaded sample asset data" });
-      });
-    },
   };
 }
 
@@ -704,7 +734,8 @@ function applyAccount(state: AppState, snapshot: AccountWorkspace): AppState {
   const users = [snapshot.user, ...snapshot.members.filter((member) => member.id !== snapshot.user.id)];
   return {
     ...state, authUnavailable: false, live: true, session: snapshot.session,
-    orgs: { [GOV_ID]: buildGovData(), ...orgs }, users,
+    orgs, users,
+    notificationPrefs: sameUser ? state.notificationPrefs : initialState().notificationPrefs,
     pendingUserId: snapshot.pendingOrgName ? snapshot.user.id : undefined,
     pendingOrgName: snapshot.pendingOrgName,
   };
@@ -717,7 +748,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     const loaded = loadState();
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded)); } catch {}
     const initialize = async () => {
       let next = loaded;
       try {
@@ -734,15 +764,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void initialize();
     return () => { active = false; };
   }, []);
+  const fiscalYearPreference = state?.fiscalYear;
+  const sidebarPreference = state?.sidebarCollapsed;
   useEffect(() => {
-    if (state && !state.live) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch {
-        /* storage full or unavailable — app continues in memory */
-      }
-    }
-  }, [state]);
+    if (!fiscalYearPreference || sidebarPreference === undefined) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        version: VERSION, fiscalYear: fiscalYearPreference, sidebarCollapsed: sidebarPreference,
+      }));
+    } catch {}
+  }, [fiscalYearPreference, sidebarPreference]);
 
   // Apply updates synchronously to the ref so sequential actions always read fresh state.
   const set = useCallback<SetState>((fn) => {
@@ -786,14 +817,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const livePermissions: Permission[] = [
       "users:manage", "asset:write", "grant:write", "infrastructure:assess",
       "depreciation:run", "disposition:request", "disposition:approve",
-      "compliance:review", "report:generate",
+      "compliance:review", "report:generate", "settings:manage",
     ];
-    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) => (!state.live || livePermissions.includes(p)) && roleCan(s.role, p), actions };
+    return { state, data, org: data.org, user, role: s.role, fiscalYear: fy, can: (p) =>
+      (!state.live || (livePermissions.includes(p) && (p !== "settings:manage" || s.role === "Organization Administrator"))) && roleCan(s.role, p), actions };
   }, [state, actions]);
   const orgId = value?.org.id;
   const needsRegister = !!(state.live && value && !value.data.registerAsOf);
   const [registerError, setRegisterError] = useState("");
   const [retry, setRetry] = useState(0);
+  const accountId = state?.session?.userId;
+  useEffect(() => {
+    if (!accountId || !orgId) return;
+    const controller = new AbortController();
+    const refresh = () => void actions.refreshNotifications(controller.signal).catch(() => {});
+    refresh();
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => { controller.abort(); window.clearInterval(interval); window.removeEventListener("focus", refresh); };
+  }, [actions, accountId, orgId]);
   useEffect(() => {
     if (!needsRegister) return;
     const controller = new AbortController();
@@ -812,7 +854,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     </main>
   );
   if (!value) return null;
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return <AppContext.Provider key={JSON.stringify([value.user.id, value.org.id, value.role])} value={value}>{children}</AppContext.Provider>;
 }
 
 export function useApp() {

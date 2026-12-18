@@ -1,6 +1,6 @@
 import { Router, json } from "express";
 import { ObjectId, type Db, type Filter } from "mongodb";
-import { members } from "./auth-data.ts";
+import { lockFinancialSettings, members } from "./auth-data.ts";
 import { AuthError } from "./auth-security.ts";
 import { dateValue, invalidAsset, objectValue, textValue } from "./asset-input.ts";
 import { nextRevision, runWrite, scoped, type Workspace } from "./asset-routes.ts";
@@ -133,11 +133,14 @@ type Report = { _id: ObjectId; orgId: string; reportKey: string; title: string; 
 const reports = (db: Db) => db.collection<Report>("generatedReports");
 function publicReport({ _id, orgId, ...row }: Report) { return { ...row, id: _id.toHexString() }; }
 reviewRouter.get("/reports/history", scoped(async (db, scope, _req, res) => {
-  res.json((await reports(db).find({ orgId: scope.org._id }).sort({ _id: -1 }).limit(30).toArray()).map(publicReport));
+  res.json((await reports(db).find({ orgId: scope.org._id }).sort({ generatedAt: -1, _id: -1 }).limit(30).toArray()).map(publicReport));
 }));
 reviewRouter.post("/reports/history", parse, scoped(async (db, scope, req, res) => {
   const input = objectValue(req.body);
   const reportKey = textValue(input.reportKey, "Report key", 50, 1);
+  if (input.settingsRevision !== undefined && input.settingsRevision !== (scope.org.settingsRevision ?? 0)) {
+    throw new AuthError(409, "SETTINGS_CHANGED", "Workspace settings changed. Refresh before generating the report again.");
+  }
   const title = textValue(input.title, "Title", 120, 1);
   const filters = objectValue(input.filters);
   const fiscalYear = filters.fiscalYear;
@@ -151,6 +154,7 @@ reviewRouter.post("/reports/history", parse, scoped(async (db, scope, req, res) 
       framework: textValue(filters.framework, "Framework", 30, 1),
     } };
   await runWrite(db, async session => {
+    await lockFinancialSettings(db, scope.org, session);
     await reports(db).insertOne(row, { session });
     await events(db).insertOne(event(scope, { action: "Generated", recordType: "Report", recordId: row._id.toHexString(), description: "Generated " + title + " (FY " + fiscalYear + " " + period + ")" }), { session });
   });

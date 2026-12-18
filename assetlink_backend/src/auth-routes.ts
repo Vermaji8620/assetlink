@@ -5,6 +5,7 @@ import { appOrigin, AuthError, checkPassword, digest, clearCookie, hashPassword,
 import { accounts, consumeLink, current, duplicate, issueLink, manager, members, organizations, ROLES, sessions, startSession, tokenQuery, tokens, uuid, workspace } from "./auth-data.ts";
 import type { Account, Member, Organization, Role } from "./auth-data.ts";
 import type { Db } from "mongodb";
+import { canManageMemberRole } from "./auth-data.ts";
 
 export const authRouter = Router();
 const invalid = (message = "Check the submitted fields.") => new AuthError(422, "INVALID_INPUT", message);
@@ -239,7 +240,7 @@ authRouter.post("/onboarding/complete", action(async (db, req, res) => {
     await organizations(db).insertOne(org, { session: tx });
     await members(db).insertOne({
       _id: uuid(), orgId: id, email: account.email, userId: account._id, firstName: account.firstName, lastName: account.lastName,
-      role: ROLES[0], status: "Active", department: "Finance", title: ROLES[0],
+      role: ROLES[0], status: "Active", department: departments.find(name => name.toLowerCase() === "finance") ?? departments[0], title: ROLES[0],
     }, { session: tx });
     const updated = await sessions(db).updateOne({ tokenDigest: session.tokenDigest }, { $set: { orgId: id } }, { session: tx });
     if (!updated.matchedCount) throw new AuthError(401, "SESSION_REQUIRED", "Sign in to continue.");
@@ -278,7 +279,16 @@ authRouter.patch("/me", action(async (db, req, res) => {
   const title = field(input, "title", 2);
   await db.client.withSession(tx => tx.withTransaction(async () => {
     await accounts(db).updateOne({ _id: account._id }, { $set: { firstName, lastName } }, { session: tx });
-    if (session.orgId) await members(db).updateOne({ orgId: session.orgId, userId: account._id, status: "Active" }, { $set: { department, title } }, { session: tx });
+    if (session.orgId) {
+      const filter = { orgId: session.orgId, userId: account._id, status: "Active" as const };
+      const member = await members(db).findOne(filter, { session: tx });
+      if (!member) throw new AuthError(403, "FORBIDDEN", "You do not have access to that workspace.");
+      if (department !== member.department) {
+        const org = await organizations(db).findOneAndUpdate({ _id: session.orgId }, { $inc: { membershipRevision: 1 } }, { session: tx, returnDocument: "after" });
+        if (!org?.departments.includes(department)) throw invalid("Choose a department configured in this workspace.");
+      }
+      await members(db).updateOne(filter, { $set: { department, title } }, { session: tx });
+    }
   }));
   res.json(await workspace(db, { ...account, firstName, lastName }, session));
 }));
@@ -336,10 +346,18 @@ authRouter.post("/invitations", action(async (db, req, res) => {
     _id: uuid(), orgId: actor.orgId, email: emailField(input), firstName: field(input, "firstName"), lastName: field(input, "lastName"),
     department: field(input, "department"), title: field(input, "title", 2), role: choice(input, "role", ROLES), status: "Invited",
   };
-  if (membership.role === ROLES[0] && actor.role !== ROLES[0]) throw new AuthError(403, "FORBIDDEN", "Only administrators can invite another administrator.");
+  if (!canManageMemberRole(actor.role, membership.role)) throw new AuthError(403, "FORBIDDEN", "You cannot invite a user to this role.");
   const copyInPreview = canCopyPreviewInvitation(actor, membership.email);
   if (!copyInPreview) requireMail();
-  try { await members(db).insertOne(membership); }
+  try {
+    await db.client.withSession(tx => tx.withTransaction(async () => {
+      const org = await organizations(db).findOneAndUpdate({ _id: actor.orgId }, { $inc: { membershipRevision: 1 } }, { session: tx, returnDocument: "after" });
+      const editor = await members(db).findOne({ _id: actor._id, status: "Active", role: { $in: [ROLES[0], ROLES[1]] } }, { session: tx });
+      if (!editor || !canManageMemberRole(editor.role, membership.role)) throw new AuthError(403, "FORBIDDEN", "You cannot invite a user to this role.");
+      if (!org?.departments.includes(membership.department)) throw invalid("Choose a department configured in this workspace.");
+      await members(db).insertOne(membership, { session: tx });
+    }));
+  }
   catch (error) { if (duplicate(error)) throw conflict("This email already has a membership or invitation in this workspace."); throw error; }
   let emailDelivered = true;
   let previewInviteUrl: string | undefined;
@@ -358,7 +376,7 @@ authRouter.post("/invitations/:id/resend", action(async (db, req, res) => {
   const { member: actor } = await manager(db, req);
   const invite = await members(db).findOne({ _id: req.params.id as string, orgId: actor.orgId, status: "Invited" });
   if (!invite) throw new AuthError(404, "NOT_FOUND", "Invitation not found.");
-  if (invite.role === ROLES[0] && actor.role !== ROLES[0]) throw new AuthError(403, "FORBIDDEN", "Only administrators can resend this invitation.");
+  if (!canManageMemberRole(actor.role, invite.role)) throw new AuthError(403, "FORBIDDEN", "You cannot resend an invitation for this role.");
   await limit(db, "invitation-resend", invite._id, 3, 15);
   const copyInPreview = canCopyPreviewInvitation(actor, invite.email);
   const previewInviteUrl = await inviteLink(db, invite, copyInPreview);
@@ -415,7 +433,13 @@ authRouter.patch("/members/:id", action(async (db, req, res) => {
     if (!editor) throw new AuthError(403, "FORBIDDEN", "Your access changed. Refresh and try again.");
     const target = await members(db).findOne({ orgId: actor.orgId, $or: [{ userId: id }, { _id: id }] }, { session: tx });
     if (!target) throw new AuthError(404, "NOT_FOUND", "Member not found.");
-    if (editor.role !== ROLES[0] && (patch.role === ROLES[0] || target.role === ROLES[0])) throw new AuthError(403, "FORBIDDEN", "Only administrators can manage administrators.");
+    if (!canManageMemberRole(editor.role, target.role) || (patch.role && !canManageMemberRole(editor.role, patch.role))) {
+      throw new AuthError(403, "FORBIDDEN", "You cannot manage this member or assign that role.");
+    }
+    if ((patch.department && patch.department !== target.department) || (patch.status === "Active" && target.status !== "Active")) {
+      const org = await organizations(db).findOne({ _id: actor.orgId }, { session: tx });
+      if (!org?.departments.includes(patch.department ?? target.department)) throw invalid("Choose a department configured in this workspace.");
+    }
     if (target.status === "Invited" && patch.status) throw conflict("The invited person must accept through their email link.");
     if (target.role === ROLES[0] && target.status === "Active" && ((patch.role && patch.role !== ROLES[0]) || patch.status === "Deactivated")) {
       const other = await members(db).findOne({ orgId: actor.orgId, role: ROLES[0], status: "Active", _id: { $ne: target._id } }, { session: tx });

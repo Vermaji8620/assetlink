@@ -12,7 +12,6 @@ import { resetSchema, signInSchema, signUpSchema } from "./schemas";
 import { Alert, Button, Checkbox, Field, Input } from "@/components/ui";
 import { useToast } from "@/components/feedback";
 import { useStore } from "@/context/AppStore";
-import { DEMO_EMAIL, DEMO_PASSWORD } from "@/data/seed";
 import { accountApi } from "@/services/accountApi";
 import { ROLE_DESCRIPTIONS } from "@/lib/permissions";
 import type { Role } from "@/types";
@@ -43,7 +42,6 @@ export function SignInPage() {
   const params = useSearchParams();
   const toast = useToast();
   const [error, setError] = useState<string | null>(null);
-  const [demoLoading, setDemoLoading] = useState(false);
   const requested = params.get("next") ?? "";
   const next = /^\/(?![\/\\])[^\\\s]*$/.test(requested) ? requested : "/dashboard";
   useRedirectIfSignedIn(next);
@@ -62,7 +60,7 @@ export function SignInPage() {
     <AuthSplit>
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Welcome back to AssetLink</h1>
       <p className="mt-2 text-[14.5px] text-ink-500">Manage your capital assets, simplify financial reporting, and stay audit-ready.</p>
-      {(error || state.authUnavailable) && <div className="mt-6"><Alert tone="red">{error ?? "The account service could not be reached. You can still explore the demo."}</Alert></div>}
+      {(error || state.authUnavailable) && <div className="mt-6"><Alert tone="red">{error ?? "The account service could not be reached. Try again shortly."}</Alert></div>}
       <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
         <Field label="Email address" htmlFor="email" error={errors.email?.message}>
           <Input id="email" type="email" autoComplete="email" placeholder="you@organization.gov" invalid={!!errors.email} {...register("email")} />
@@ -76,18 +74,6 @@ export function SignInPage() {
         </div>
         <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>Sign In</Button>
       </form>
-      <div className="my-6 flex items-center gap-3 text-[12px] text-ink-400"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>
-      <Button variant="secondary" size="lg" className="w-full" icon={<PlayCircle className="h-4 w-4 text-brand-500" />} loading={demoLoading}
-        onClick={async () => { setDemoLoading(true); try { await actions.demoSignIn(); router.replace(next); } catch (error) { setError(errorText(error)); } finally { setDemoLoading(false); } }}>
-        Explore AssetLink
-      </Button>
-      <div className="mt-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-[13px] text-ink-700">
-        <div className="font-medium text-ink-900">Demo workspace access</div>
-        <div className="mt-1 tabular">Email: <span className="font-medium">{DEMO_EMAIL}</span> · Password: <span className="font-medium">{DEMO_PASSWORD}</span></div>
-        <button type="button" className="mt-1.5 text-[12.5px] font-medium text-brand-600 hover:underline" onClick={() => { setValue("email", DEMO_EMAIL); setValue("password", DEMO_PASSWORD); }}>Use these credentials</button>
-        <span aria-hidden className="mx-2 text-ink-300">·</span>
-        <Link href="/explore" className="text-[12.5px] font-medium text-brand-600 hover:underline">Sign in with a specific role</Link>
-      </div>
       <p className="mt-6 text-center text-[13.5px] text-ink-500">New to AssetLink? <Link href="/sign-up" className="font-medium text-brand-600 hover:underline">Create an account</Link></p>
     </AuthSplit>
   );
@@ -276,44 +262,6 @@ export function AcceptInvitationPage() {
           catch (error) { setError(errorText(error)); }
         }}>Sign in as a different user</Button>}
       </form> : <p className="mt-4 text-sm text-ink-500">Open the invitation link from your email.</p>}
-    </AuthSplit>
-  );
-}
-
-// ---------------- Demo Access ----------------
-const DEMO_ROLES: { role: Role; icon: typeof Shield }[] = [
-  { role: "Finance Director", icon: Briefcase },
-  { role: "Asset Manager", icon: ClipboardList },
-  { role: "Accountant", icon: Calculator },
-  { role: "Auditor", icon: SearchIcon },
-  { role: "Organization Administrator", icon: Shield },
-];
-export function DemoAccessPage() {
-  const { actions } = useStore();
-  const router = useRouter();
-  const [loading, setLoading] = useState<Role | null>(null);
-  const [error, setError] = useState('');
-  return (
-    <AuthSplit wide>
-      <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Choose how to sign in</h1>
-      <p className="mt-2 text-[14.5px] text-ink-500">Open the City of Brookfield — Finance Department workspace with the permissions of a specific role. You can change this later from the account menu.</p>
-      {error && <div className="mt-4"><Alert tone="red">{error}</Alert></div>}
-      <ul className="mt-7 space-y-2.5">
-        {DEMO_ROLES.map(({ role, icon: Icon }) => (
-          <li key={role}>
-            <button disabled={!!loading} onClick={async () => { setLoading(role); try { await actions.demoSignIn(role); router.replace("/dashboard"); } catch (error) { setError(errorText(error)); } finally { setLoading(null); } }}
-              className="group flex w-full items-center gap-4 rounded-xl border border-line bg-surface px-4 py-3.5 text-left transition-colors hover:border-brand-300 hover:bg-brand-50/40 disabled:opacity-60">
-              <span className="grid h-10 w-10 place-items-center rounded-lg bg-brand-50 text-brand-600"><Icon className="h-5 w-5" /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-[14px] font-semibold text-ink-900">{role}</span>
-                <span className="block text-[12.5px] text-ink-500">{ROLE_DESCRIPTIONS[role]}</span>
-              </span>
-              {loading === role ? <span className="h-4 w-4 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" /> : <ArrowRight className="h-4 w-4 text-ink-400 group-hover:text-brand-500" />}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-6 text-[13px] text-ink-500">Each option signs in as Sarah Mitchell with that role’s permissions. Setting up a new organization? <Link href="/sign-up" className="font-medium text-brand-600 hover:underline">Create an account</Link>.</p>
     </AuthSplit>
   );
 }
