@@ -5,6 +5,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ReferenceLine,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
+import { useReduceAppMotion } from "@/components/motion";
 import { useTheme } from "@/context/Theme";
 import { fmtCompact, fmtUSD, shortMonth } from "@/utils/format";
 
@@ -28,7 +29,7 @@ const ANIM = { animationDuration: 900, animationEasing: "ease-out" as const };
 interface TipEntry { dataKey?: unknown; name?: unknown; value?: unknown; color?: string }
 interface TipProps { active?: boolean; payload?: ReadonlyArray<TipEntry>; label?: unknown; labelFormatter?: (l: string) => string; valueFormatter?: (v: number) => ReactNode }
 
-function ChartTooltip({ active, payload, label, labelFormatter, valueFormatter = (v) => fmtUSD(v) }: TipProps) {
+function ChartTooltip({ active, payload, label, labelFormatter, valueFormatter = (v) => fmtUSD(v, true) }: TipProps) {
   if (!active || !payload?.length) return null;
   const rows = payload.filter((p) => Number(p.value) !== 0 || payload.length === 1);
   return (
@@ -47,6 +48,7 @@ function ChartTooltip({ active, payload, label, labelFormatter, valueFormatter =
 
 export function ValueOverTimeChart({ data, height = 280 }: { data: { period: string; gross: number; nbv: number }[]; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   const id = useId().replace(/:/g, "");
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -60,8 +62,8 @@ export function ValueOverTimeChart({ data, height = 280 }: { data: { period: str
         <YAxis tickFormatter={(v) => fmtCompact(v)} {...axis(c)} width={64} domain={["auto", "auto"]} />
         <Tooltip content={<ChartTooltip labelFormatter={shortMonth} />} cursor={{ stroke: c.primary, strokeOpacity: 0.25, strokeDasharray: "4 4" }} />
         <Legend wrapperStyle={legend(c)} iconType="circle" iconSize={8} formatter={(v) => <span style={{ color: c.axis }}>{v}</span>} />
-        <Area type="monotone" dataKey="gross" name="Gross capital assets" stroke={c.primary} strokeWidth={2.25} fill={`url(#g1${id})`} activeDot={{ r: 4, strokeWidth: 0 }} {...ANIM} />
-        <Area type="monotone" dataKey="nbv" name="Net book value" stroke={c.secondary} strokeWidth={2.25} fill={`url(#g2${id})`} activeDot={{ r: 4, strokeWidth: 0 }} {...ANIM} animationBegin={150} />
+        <Area type="monotone" dataKey="gross" name="Gross capital assets" stroke={c.primary} strokeWidth={2.25} fill={`url(#g1${id})`} activeDot={{ r: 4, strokeWidth: 0 }} {...animation} />
+        <Area type="monotone" dataKey="nbv" name="Net book value" stroke={c.secondary} strokeWidth={2.25} fill={`url(#g2${id})`} activeDot={{ r: 4, strokeWidth: 0 }} {...animation} animationBegin={150} />
       </AreaChart>
     </ResponsiveContainer>
   );
@@ -69,13 +71,14 @@ export function ValueOverTimeChart({ data, height = 280 }: { data: { period: str
 
 export function DonutChart({ data, height = 240, centerLabel, centerValue }: { data: { name: string; value: number }[]; height?: number; centerLabel?: string; centerValue?: string }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   const total = data.reduce((s, d) => s + d.value, 0);
   return (
     <div className="flex flex-col items-center gap-4">
       <div className="relative w-full max-w-[260px]" style={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
-            <Pie data={data} dataKey="value" nameKey="name" innerRadius="66%" outerRadius="92%" paddingAngle={1.8} cornerRadius={4} stroke="none" animationDuration={1000} animationEasing="ease-out">
+            <Pie data={data} dataKey="value" nameKey="name" innerRadius="66%" outerRadius="92%" paddingAngle={1.8} cornerRadius={4} stroke="none" {...animation}>
               {data.map((_, i) => <Cell key={i} fill={c.ramp[i % c.ramp.length]} />)}
             </Pie>
             <Tooltip content={<ChartTooltip />} />
@@ -102,6 +105,7 @@ export function DonutChart({ data, height = 240, centerLabel, centerValue }: { d
 
 export function MonthlyBarChart({ data, height = 260 }: { data: { period: string; posted: number; projected: number }[]; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="28%">
@@ -110,8 +114,8 @@ export function MonthlyBarChart({ data, height = 260 }: { data: { period: string
         <YAxis tickFormatter={(v) => fmtCompact(v)} {...axis(c)} width={56} />
         <Tooltip content={<ChartTooltip labelFormatter={shortMonth} />} cursor={{ fill: c.cursor }} />
         <Legend wrapperStyle={legend(c)} iconType="circle" iconSize={8} formatter={(v) => <span style={{ color: c.axis }}>{v}</span>} />
-        <Bar dataKey="posted" name="Posted" stackId="a" fill={c.primary} radius={[5, 5, 0, 0]} {...ANIM} />
-        <Bar dataKey="projected" name="Projected (open period)" stackId="a" fill={c.secondary} radius={[5, 5, 0, 0]} {...ANIM} />
+        <Bar dataKey="posted" name="Posted" stackId="a" fill={c.primary} radius={[5, 5, 0, 0]} {...animation} />
+        <Bar dataKey="projected" name="Projected (open period)" stackId="a" fill={c.secondary} radius={[5, 5, 0, 0]} {...animation} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -119,6 +123,7 @@ export function MonthlyBarChart({ data, height = 260 }: { data: { period: string
 
 export function HBarChart({ data, height = 260 }: { data: { name: string; gross: number; nbv: number }[]; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, left: 8, bottom: 0 }} barCategoryGap="26%">
@@ -127,8 +132,8 @@ export function HBarChart({ data, height = 260 }: { data: { name: string; gross:
         <YAxis type="category" dataKey="name" {...axis(c)} width={128} />
         <Tooltip content={<ChartTooltip />} cursor={{ fill: c.cursor }} />
         <Legend wrapperStyle={legend(c)} iconType="circle" iconSize={8} formatter={(v) => <span style={{ color: c.axis }}>{v}</span>} />
-        <Bar dataKey="gross" name="Gross cost" fill={c.primary} radius={[0, 5, 5, 0]} {...ANIM} />
-        <Bar dataKey="nbv" name="Net book value" fill={c.secondary} radius={[0, 5, 5, 0]} {...ANIM} animationBegin={120} />
+        <Bar dataKey="gross" name="Gross cost" fill={c.primary} radius={[0, 5, 5, 0]} {...animation} />
+        <Bar dataKey="nbv" name="Net book value" fill={c.secondary} radius={[0, 5, 5, 0]} {...animation} animationBegin={120} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -136,6 +141,7 @@ export function HBarChart({ data, height = 260 }: { data: { name: string; gross:
 
 export function NbvLineChart({ data, height = 240, xKey = "label" }: { data: Record<string, number | string>[]; height?: number; xKey?: string }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
@@ -144,8 +150,8 @@ export function NbvLineChart({ data, height = 240, xKey = "label" }: { data: Rec
         <YAxis tickFormatter={(v) => fmtCompact(v)} {...axis(c)} width={60} />
         <Tooltip content={<ChartTooltip />} />
         <Legend wrapperStyle={legend(c)} iconType="circle" iconSize={8} formatter={(v) => <span style={{ color: c.axis }}>{v}</span>} />
-        <Line type="monotone" dataKey="ending" name="Net book value" stroke={c.primary} strokeWidth={2.5} dot={{ r: 2.5, fill: c.primary }} {...ANIM} />
-        <Line type="monotone" dataKey="accumulated" name="Accumulated depreciation" stroke={c.neutral} strokeWidth={2} strokeDasharray="4 4" dot={false} {...ANIM} />
+        <Line type="monotone" dataKey="ending" name="Net book value" stroke={c.primary} strokeWidth={2.5} dot={{ r: 2.5, fill: c.primary }} {...animation} />
+        <Line type="monotone" dataKey="accumulated" name="Accumulated depreciation" stroke={c.neutral} strokeWidth={2} strokeDasharray="4 4" dot={false} {...animation} />
       </LineChart>
     </ResponsiveContainer>
   );
@@ -153,6 +159,7 @@ export function NbvLineChart({ data, height = 240, xKey = "label" }: { data: Rec
 
 export function ConditionChart({ data, target, height = 240 }: { data: { date: string; score: number }[]; target?: number; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={data} margin={{ top: 12, right: 16, left: 0, bottom: 0 }}>
@@ -161,7 +168,7 @@ export function ConditionChart({ data, target, height = 240 }: { data: { date: s
         <YAxis domain={[40, 100]} {...axis(c)} width={36} />
         <Tooltip content={<ChartTooltip labelFormatter={(l) => `Assessed ${l}`} valueFormatter={(v) => `${v} / 100`} />} />
         {target !== undefined && <ReferenceLine y={target} stroke={c.warn} strokeDasharray="5 4" label={{ value: `Target ${target}`, position: "insideTopRight", fill: c.warn, fontSize: 12 }} />}
-        <Line type="monotone" dataKey="score" name="Assessed condition" stroke={c.primary} strokeWidth={2.5} dot={{ r: 4, fill: "var(--chart-dot-bg, #fff)", stroke: c.primary, strokeWidth: 2 }} {...ANIM} />
+        <Line type="monotone" dataKey="score" name="Assessed condition" stroke={c.primary} strokeWidth={2.5} dot={{ r: 4, fill: "var(--chart-dot-bg, #fff)", stroke: c.primary, strokeWidth: 2 }} {...animation} />
       </LineChart>
     </ResponsiveContainer>
   );
@@ -170,6 +177,7 @@ export function ConditionChart({ data, target, height = 240 }: { data: { date: s
 /** Financial comparison: two series side by side per category (e.g., actual vs. estimated preservation). */
 export function ComparisonBars({ data, aLabel, bLabel, height = 240 }: { data: { name: string; a: number; b: number }[]; aLabel: string; bLabel: string; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="30%">
@@ -178,8 +186,8 @@ export function ComparisonBars({ data, aLabel, bLabel, height = 240 }: { data: {
         <YAxis tickFormatter={(v) => fmtCompact(v)} {...axis(c)} width={56} />
         <Tooltip content={<ChartTooltip />} cursor={{ fill: c.cursor }} />
         <Legend wrapperStyle={legend(c)} iconType="circle" iconSize={8} formatter={(v) => <span style={{ color: c.axis }}>{v}</span>} />
-        <Bar dataKey="a" name={aLabel} fill={c.primary} radius={[5, 5, 0, 0]} {...ANIM} />
-        <Bar dataKey="b" name={bLabel} fill={c.neutral} radius={[5, 5, 0, 0]} {...ANIM} />
+        <Bar dataKey="a" name={aLabel} fill={c.primary} radius={[5, 5, 0, 0]} {...animation} />
+        <Bar dataKey="b" name={bLabel} fill={c.neutral} radius={[5, 5, 0, 0]} {...animation} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -188,6 +196,7 @@ export function ComparisonBars({ data, aLabel, bLabel, height = 240 }: { data: {
 /** Small inline trend line for KPI cards. */
 export function Sparkline({ values, height = 36 }: { values: number[]; height?: number }) {
   const c = useChartColors();
+  const animation = { ...ANIM, isAnimationActive: !useReduceAppMotion() };
   const id = useId().replace(/:/g, "");
   const data = values.map((v, i) => ({ i, v }));
   return (
@@ -195,7 +204,7 @@ export function Sparkline({ values, height = 36 }: { values: number[]; height?: 
       <AreaChart data={data} margin={{ top: 2, right: 0, left: 0, bottom: 2 }}>
         <defs><linearGradient id={`sp${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={c.primary} stopOpacity={0.3} /><stop offset="100%" stopColor={c.primary} stopOpacity={0} /></linearGradient></defs>
         <YAxis hide domain={["dataMin", "dataMax"]} />
-        <Area type="monotone" dataKey="v" stroke={c.primary} strokeWidth={1.75} fill={`url(#sp${id})`} isAnimationActive animationDuration={1100} dot={false} />
+        <Area type="monotone" dataKey="v" stroke={c.primary} strokeWidth={1.75} fill={`url(#sp${id})`} {...animation} dot={false} />
       </AreaChart>
     </ResponsiveContainer>
   );

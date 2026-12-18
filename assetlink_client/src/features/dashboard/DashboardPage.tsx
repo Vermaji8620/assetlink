@@ -29,10 +29,12 @@ export function DashboardPage() {
 
   const series = useMemo(() => valueOverTime(data.assets, r.asOf), [data.assets, r.asOf]);
   const cats = useMemo(() => byCategory(data.assets, r.asOf).filter((c) => c.gross > 0), [data.assets, r.asOf]);
-  const depts = useMemo(() => byDepartment(data.assets, r.asOf, org.departments).slice(0, 6), [data.assets, r.asOf, org.departments]);
+  const depts = useMemo(() => byDepartment(data.assets, r.asOf, org.departments), [data.assets, r.asOf, org.departments]);
   const monthly = useMemo(() => depreciationByMonth(data, fiscalYear), [data, fiscalYear]);
   const flaggedAssets = data.registerAsOf ? data.assets.filter((asset) => asset.impairmentFlag) : [];
   const openItems = data.compliance.filter((c) => c.status === "Requires Attention" || c.status === "Pending Review");
+  const disposedInPeriod = data.assets.filter(a => a.disposal && a.disposal.date >= r.start && a.disposal.date <= r.asOf).length;
+  const grantsInTerm = data.grants.filter(g => g.startDate <= r.asOf && g.endDate >= r.asOf && g.status !== "Pending").length;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const fyDep = monthly.reduce((s, m) => s + m.posted, 0);
@@ -49,10 +51,10 @@ export function DashboardPage() {
     const doc = buildPdf({
       org: `${org.name} — ${org.department}`, title: "Capital Asset Overview", subtitle: `${r.fyLabel} · As of ${fmtDate(r.asOf)} · ${org.framework}`, generatedBy: `${user.firstName} ${user.lastName}`,
       sections: [
-        { heading: "Key figures", keyValues: [["Total capital assets", fmtUSD(r.totals.gross)], ["Net book value", fmtUSD(r.totals.nbv)], ["Accumulated depreciation", fmtUSD(r.totals.accumulated)], ["Registered assets", fmtNum(r.totals.count)], ["Grant-funded assets", fmtNum(r.totals.grantFunded)], ["Items requiring review", fmtNum(openItems.length + flaggedAssets.length)]] },
-        { heading: "By category", table: { head: ["Category", "Assets", "Gross cost", "Accumulated depreciation", "Net book value"], body: cats.map((c) => [c.category, c.count, fmtUSD(c.gross), fmtUSD(c.accumulated), fmtUSD(c.nbv)]), foot: ["Total", r.totals.count, fmtUSD(r.totals.gross), fmtUSD(r.totals.accumulated), fmtUSD(r.totals.nbv)] } },
-        { heading: "By department", table: { head: ["Department", "Assets", "Gross cost", "Net book value"], body: depts.map((d) => [d.department, d.count, fmtUSD(d.gross), fmtUSD(d.nbv)]) } },
-        { heading: "Monthly depreciation", table: { head: ["Period", "Posted", "Projected"], body: monthly.map((m) => [monthLabel(m.period), fmtUSD(m.posted), fmtUSD(m.projected)]) } },
+        { heading: "Key figures", keyValues: [["Total capital assets", fmtUSD(r.totals.gross, true)], ["Net book value", fmtUSD(r.totals.nbv, true)], ["Accumulated depreciation", fmtUSD(r.totals.accumulated, true)], ["Registered assets", fmtNum(r.totals.count)], ["Grant-funded assets", fmtNum(r.totals.grantFunded)], ["Current items requiring review", fmtNum(openItems.length + flaggedAssets.length)]] },
+        { heading: "By category", table: { head: ["Category", "Assets", "Gross cost", "Accumulated depreciation", "Net book value"], body: cats.map((c) => [c.category, c.count, fmtUSD(c.gross, true), fmtUSD(c.accumulated, true), fmtUSD(c.nbv, true)]), foot: ["Total", r.totals.count, fmtUSD(r.totals.gross, true), fmtUSD(r.totals.accumulated, true), fmtUSD(r.totals.nbv, true)] } },
+        { heading: "By department", table: { head: ["Department", "Assets", "Gross cost", "Net book value"], body: depts.map((d) => [d.department, d.count, fmtUSD(d.gross, true), fmtUSD(d.nbv, true)]) } },
+        { heading: "Monthly depreciation", table: { head: ["Period", "Posted", "Projected"], body: monthly.map((m) => [monthLabel(m.period), fmtUSD(m.posted, true), fmtUSD(m.projected, true)]) } },
         { paragraphs: ["Figures are derived from the capital asset register and posted depreciation. Unaudited."] },
       ],
     });
@@ -93,7 +95,7 @@ export function DashboardPage() {
             {can("asset:write") && <Button icon={<Plus className="h-4 w-4" />} href="/assets/new">Add Asset</Button>}
           </div>
         </div>
-        <p className="relative mt-4 text-[12.5px] text-ink-500">Balances as of {fmtDate(r.asOf)} (latest posted depreciation period). Open period: {monthLabel(r.open)}.</p>
+        <p className="relative mt-4 text-[12.5px] text-ink-500">Balances as of {fmtDate(r.asOf)}. Open period: {monthLabel(r.open)}.</p>
       </section>
 
       {/* KPIs */}
@@ -101,9 +103,9 @@ export function DashboardPage() {
         <Reveal className="h-full"><StatCard className="h-full" label="Total Capital Assets" count={{ value: r.totals.gross, format: (n) => fmtUSD(n) }} sub="Gross cost on the books" icon={<Wallet className="h-4 w-4" />} trend={series.map((x) => x.gross)} /></Reveal>
         <Reveal className="h-full"><StatCard className="h-full" label="Net Book Value" count={{ value: r.totals.nbv, format: (n) => fmtUSD(n) }} sub={`${((r.totals.nbv / (r.totals.gross || 1)) * 100).toFixed(1)}% of gross cost`} icon={<Layers className="h-4 w-4" />} tone="sky" trend={series.map((x) => x.nbv)} /></Reveal>
         <Reveal className="h-full"><StatCard className="h-full" label="Accumulated Depreciation" count={{ value: r.totals.accumulated, format: (n) => fmtUSD(n) }} sub={`${fmtUSD(fyDep)} expensed in ${r.fyLabel}`} icon={<TrendingDown className="h-4 w-4" />} tone="neutral" trend={series.map((x) => x.accumulated)} /></Reveal>
-        <Reveal className="h-full"><StatCard className="h-full" label="Registered Assets" count={{ value: r.totals.count, format: (n) => fmtNum(Math.round(n)) }} sub={`${data.assets.filter((a) => a.status === "Disposed").length} disposed (kept in history)`} icon={<Building2 className="h-4 w-4" />} trend={series.map((x) => x.count)} /></Reveal>
-        <Reveal className="h-full"><StatCard className="h-full" label="Grant-Funded Assets" count={{ value: r.totals.grantFunded, format: (n) => fmtNum(Math.round(n)) }} sub={`${data.grants.filter((g) => g.status === "Active").length} active grants`} icon={<HandCoins className="h-4 w-4" />} tone="sky" /></Reveal>
-        <Reveal className="h-full"><StatCard className="h-full" label="Items Requiring Review" count={{ value: openItems.length + flaggedAssets.length, format: (n) => fmtNum(Math.round(n)) }} sub={`${openItems.filter((c) => c.status === "Requires Attention").length} require attention`} icon={<ShieldCheck className="h-4 w-4" />} tone={openItems.length || flaggedAssets.length ? "amber" : "green"} /></Reveal>
+        <Reveal className="h-full"><StatCard className="h-full" label="Registered Assets" count={{ value: r.totals.count, format: (n) => fmtNum(Math.round(n)) }} sub={`${disposedInPeriod} disposed in ${r.fyLabel}`} icon={<Building2 className="h-4 w-4" />} trend={series.map((x) => x.count)} /></Reveal>
+        <Reveal className="h-full"><StatCard className="h-full" label="Grant-Funded Assets" count={{ value: r.totals.grantFunded, format: (n) => fmtNum(Math.round(n)) }} sub={`${grantsInTerm} grants in term as of cutoff`} icon={<HandCoins className="h-4 w-4" />} tone="sky" /></Reveal>
+        <Reveal className="h-full"><StatCard className="h-full" label="Current Items Requiring Review" count={{ value: openItems.length + flaggedAssets.length, format: (n) => fmtNum(Math.round(n)) }} sub={`${openItems.filter((c) => c.status === "Requires Attention").length} require attention`} icon={<ShieldCheck className="h-4 w-4" />} tone={openItems.length || flaggedAssets.length ? "amber" : "green"} /></Reveal>
       </Stagger>
 
       <Stagger className="grid grid-cols-1 xl:grid-cols-3 gap-6">
@@ -124,13 +126,13 @@ export function DashboardPage() {
         </Card></Reveal>
         <Reveal className="h-full"><Card className="h-full">
           <CardHeader title="Assets by Department" description="Gross cost and net book value" actions={<Link href="/reports?report=by-department" className="text-[13px] font-medium text-brand-600 hover:underline">Report</Link>} />
-          <div className="px-3 pb-4 pt-2"><HBarChart data={depts.map((d) => ({ name: d.department, gross: d.gross, nbv: d.nbv }))} height={Math.max(220, depts.length * 46)} /></div>
+          <div className="px-3 pb-4 pt-2"><HBarChart data={depts.slice(0, 6).map((d) => ({ name: d.department, gross: d.gross, nbv: d.nbv }))} height={Math.max(220, Math.min(depts.length, 6) * 46)} /></div>
         </Card></Reveal>
       </Stagger>
 
       <Stagger className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Reveal className="h-full"><Card className="h-full">
-          <CardHeader title="Compliance Overview" description="Open review items by area" actions={<Link href="/compliance" className="text-[13px] font-medium text-brand-600 hover:underline">View all</Link>} />
+          <CardHeader title="Compliance Overview" description="Current open review items across the workspace" actions={<Link href="/compliance" className="text-[13px] font-medium text-brand-600 hover:underline">View all</Link>} />
           <ul className="px-5 pb-5 pt-3 space-y-1">
             {complianceGroups.map((g) => (
               <li key={g.label}>
@@ -152,7 +154,7 @@ export function DashboardPage() {
           </div>
         </Card></Reveal>
         <Reveal className="h-full"><Card className="h-full">
-          <CardHeader title="Recent Activity" description="Latest changes in this workspace" actions={<Link href="/audit" className="text-[13px] font-medium text-brand-600 hover:underline">Audit trail</Link>} />
+          <CardHeader title="Recent Activity" description="Latest changes across the workspace" actions={<Link href="/audit" className="text-[13px] font-medium text-brand-600 hover:underline">Audit trail</Link>} />
           <ul className="px-5 pb-5 pt-3">
             {data.audit.filter((a) => a.action !== "Signed In").slice(0, 6).map((a, i, arr) => (
               <li key={a.id} className="relative flex gap-3 pb-4">

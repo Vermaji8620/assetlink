@@ -27,7 +27,8 @@ const COLS = [
 export function AssetRegisterPage() {
   const { data, org, can, user, actions } = useApp();
   const r = useReporting();
-  const rows = useAssetRows(r.asOf);
+  const allRows = useAssetRows(r.asOf);
+  const rows = useMemo(() => allRows.filter(asset => asset.acquisitionDate <= r.asOf), [allRows, r.asOf]);
   const router = useRouter();
   const params = useSearchParams();
   const toast = useToast();
@@ -82,8 +83,8 @@ export function AssetRegisterPage() {
     { accessorKey: "department", header: "Department" },
     { accessorKey: "acquisitionDate", header: "Acquisition Date", cell: (c) => fmtDate(c.getValue() as string) },
     { accessorKey: "acquisitionCost", header: "Acquisition Cost", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
-    { accessorKey: "accumulated", header: "Accumulated Depreciation", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
-    { accessorKey: "nbv", header: "Net Book Value", meta: { align: "right" }, cell: (c) => <span className="font-medium text-ink-900">{fmtUSD(c.getValue() as number)}</span> },
+    { accessorKey: "accumulated", header: "Accumulated Depreciation", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number, true) },
+    { accessorKey: "nbv", header: "Net Book Value", meta: { align: "right" }, cell: (c) => <span className="font-medium text-ink-900">{fmtUSD(c.getValue() as number, true)}</span> },
     { accessorKey: "method", header: "Method" },
     { accessorKey: "location", header: "Location", cell: (c) => <span className="max-w-[200px] truncate inline-block align-middle">{c.getValue() as string}</span> },
     { accessorKey: "fundingSource", header: "Funding" },
@@ -115,7 +116,7 @@ export function AssetRegisterPage() {
   return (
     <div>
       <PageHeader title="Asset Register" scene="civic" description="Manage, monitor, and maintain your organization's fixed and capital assets."
-        meta={<span className="text-[12.5px] text-ink-500">Values as of {fmtDate(r.asOf)} · {r.fyLabel}</span>}
+        meta={<span className="text-[12.5px] text-ink-500">Values as of {fmtDate(r.asOf)} · {r.fyLabel} · Current record statuses</span>}
         actions={<>
           {can("asset:write") && <Button variant="secondary" icon={<Upload className="h-4 w-4" />} onClick={() => setImportOpen(true)}>Import Assets</Button>}
           <Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={() => exportRows(filtered, "Asset_Register")}>Export CSV</Button>

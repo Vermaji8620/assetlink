@@ -1,8 +1,8 @@
 /** Builds report content from the active dataset. The same structure drives the preview, PDF, CSV and print. */
 import type { Asset, OrgData } from "@/types";
 import type { ReportKey } from "./catalog";
-import { CATEGORIES, fyEnd, fyStart, depreciationByMonth, latestPosted } from "@/lib/analytics";
-import { assetValues, grossCost, isDepreciable, minDate, onBooks, postedAccumulated } from "@/lib/depreciation";
+import { CATEGORIES, fyEnd, fyStart, depreciationByMonth, reportingCutoff } from "@/lib/analytics";
+import { assetValues, grossCost, isDepreciable, onBooks, postedAccumulated } from "@/lib/depreciation";
 import { addMonthsEnd, fmtDate, fmtUSD, monthLabel, parseDate } from "@/utils/format";
 import { infraStatus } from "@/features/infrastructure/infraUtils";
 
@@ -47,9 +47,7 @@ function roll(assets: Asset[], prior: string, end: string, pred: (a: Asset) => b
 export function buildReport(key: ReportKey, title: string, data: OrgData, f: ReportFilters): BuiltReport {
   const sm = data.org.fiscalYearStartMonth;
   const range = periodRange(data, f);
-  const posted = latestPosted(data);
-  const current = data.registerAsOf && (data.runs.length === 0 || data.registerAsOf > posted) ? data.registerAsOf : posted;
-  const asOf = minDate(range.end, current);
+  const asOf = reportingCutoff(data, range.end);
   if (asOf < range.begin) throw new Error("Choose a reporting period that has started.");
   const prior = addMonthsEnd(range.begin, -1);
   const fyName = sm === 1 ? `FY ${f.fiscalYear}` : `FY ${f.fiscalYear - 1}–${String(f.fiscalYear).slice(2)}`;
@@ -82,8 +80,9 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
     return { title: "Less accumulated depreciation for", head: ["", "Beginning balance", "Increases", "Decreases", "Ending balance"], body: rows.map((x) => [x.g.label, neg(x.r.accBegin), neg(x.r.accIncr), money(x.r.accDecr), neg(x.r.accEnd)]), foot: ["Total accumulated depreciation", neg(sum.b), neg(sum.i), money(sum.d), neg(sum.e)] };
   };
   const nonDepGroups: Group[] = [
-    { label: "Land", pred: (a) => a.category === "Land" },
+    { label: "Land", pred: (a) => a.category === "Land" && !isDepreciable(a.method) },
     { label: "Infrastructure — modified approach", pred: (a) => a.category === "Infrastructure" && a.method === "Modified Approach" },
+    { label: "Other non-depreciable assets", pred: (a) => a.category !== "Land" && !(a.category === "Infrastructure" && a.method === "Modified Approach") && !isDepreciable(a.method) },
   ];
   const depGroups: Group[] = [
     { label: "Buildings and facilities", pred: (a) => a.category === "Buildings and Facilities" && isDepreciable(a.method) },
@@ -91,6 +90,7 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
     { label: "Machinery and equipment", pred: (a) => a.category === "Machinery and Equipment" && isDepreciable(a.method) },
     { label: "Vehicles", pred: (a) => a.category === "Vehicles" && isDepreciable(a.method) },
     { label: "Technology assets", pred: (a) => a.category === "Technology Assets" && isDepreciable(a.method) },
+    { label: "Land", pred: (a) => a.category === "Land" && isDepreciable(a.method) },
   ];
 
   switch (key) {
@@ -100,7 +100,7 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
         foot: ["", `Total (${onB.length})`, "", "", "", money(totals.cost), money(totals.acc), money(totals.nbv)] }]);
     case "capital-summary":
     case "by-department": {
-      const keys = key === "capital-summary" ? CATEGORIES : data.org.departments;
+      const keys = key === "capital-summary" ? CATEGORIES : [...new Set([...data.org.departments, ...onB.map(a => a.department)])];
       const rows = keys.map((k) => { const l = onB.filter((a) => (key === "capital-summary" ? a.category : a.department) === k); const t = l.reduce((s, a) => { const v = vals(a); return { c: s.c + v.cost, a: s.a + v.accumulated, n: s.n + v.nbv }; }, { c: 0, a: 0, n: 0 }); return { k, cnt: l.length, ...t }; }).filter((r) => r.cnt);
       return out([{ head: [key === "capital-summary" ? "Category" : "Department", "Assets", "Gross cost", "Accumulated depreciation", "Net book value", "% of total cost"],
         body: rows.map((r) => [r.k, r.cnt, money(r.c), money(r.a), money(r.n), `${((r.c / (totals.cost || 1)) * 100).toFixed(1)}%`]),
@@ -126,7 +126,7 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
     }
     case "annual-dep": {
       const months = depreciationByMonth({ ...data, assets }, f.fiscalYear).filter((m) => parseDate(m.period) >= parseDate(range.begin) && parseDate(m.period) <= parseDate(range.end));
-      const byCat = CATEGORIES.map((c) => { const r = roll(assets, prior, asOf, (a) => a.category === c); return [c, money(r.accIncr)] as [string, string]; }).filter((r) => r[1] !== "$0");
+      const byCat = CATEGORIES.map((c) => { const r = roll(assets, prior, asOf, (a) => a.category === c); return [c, money(r.accIncr)] as [string, string]; }).filter((r) => r[1] !== money(0));
       return out([
         { title: "Depreciation expense by month", head: ["Period", "Posted", "Projected (open)"], body: months.map((m) => [monthLabel(m.period), money(m.posted), money(m.projected)]), foot: ["Total", money(months.reduce((s, m) => s + m.posted, 0)), money(months.reduce((s, m) => s + m.projected, 0))] },
         { title: "Posted depreciation by category", head: ["Category", "Depreciation expense"], body: byCat },
@@ -177,7 +177,7 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
       return out([{ head: ["Asset", "Grant", "Status", "Disposition requirements"], rightAlignFrom: 99, body: g.map((a) => [a.name, data.grants.find((x) => x.id === a.grantId)?.name ?? a.grantId!, a.status, a.dispositionRequirements || data.grants.find((x) => x.id === a.grantId)?.dispositionConditions || "—"]) }]);
     }
     case "fasb-assets": {
-      const groups: Group[] = [{ label: "Land", pred: (a) => a.category === "Land" }, ...depGroups.map((g) => ({ ...g, label: g.label === "Infrastructure" ? "Land improvements & infrastructure" : g.label })), nonDepGroups[1]];
+      const groups: Group[] = [{ label: "Land", pred: (a) => a.category === "Land" }, ...depGroups.filter(g => g.label !== "Land").map((g) => ({ ...g, label: g.label === "Infrastructure" ? "Land improvements & infrastructure" : g.label })), ...nonDepGroups.slice(1)];
       const rows = groups.map((g) => ({ g, r: roll(assets, prior, asOf, g.pred) })).filter((x) => x.r.ending);
       const gross = rows.reduce((s, x) => s + x.r.ending, 0);
       const acc = rows.reduce((s, x) => s + x.r.accEnd, 0);
@@ -199,7 +199,8 @@ export function buildReport(key: ReportKey, title: string, data: OrgData, f: Rep
       const ndEnd = nonDepGroups.reduce((s, g) => s + roll(assets, prior, asOf, g.pred).ending, 0);
       const ndBegin = nonDepGroups.reduce((s, g) => s + roll(assets, prior, asOf, g.pred).beginning, 0);
       const net: ReportTable = { head: ["", "Beginning balance", "", "", "Ending balance"], body: [["Total capital assets being depreciated, net", money(depBegin - accBegin), "", "", money(depEnd - accEnd)]], foot: ["Capital assets, net", money(ndBegin + depBegin - accBegin), "", "", money(ndEnd + depEnd - accEnd)] };
-      const expenseByDept = data.org.departments.map((dep) => [dep, money(roll(assets, prior, asOf, (a) => a.department === dep && isDepreciable(a.method)).accIncr)] as [string, string]).filter((r) => r[1] !== money(0));
+      const departments = [...new Set([...data.org.departments, ...assets.map(a => a.department)])];
+      const expenseByDept = departments.map((dep) => [dep, money(roll(assets, prior, asOf, (a) => a.department === dep && isDepreciable(a.method)).accIncr)] as [string, string]).filter((r) => r[1] !== money(0));
       return out([nd, d, acc, net, { title: "Depreciation expense was charged to functions/programs as follows", head: ["Function", "Amount"], body: expenseByDept, foot: ["Total depreciation expense", money(depGroups.reduce((s, g) => s + roll(assets, prior, asOf, g.pred).accIncr, 0))] }],
         [["Capital assets, net (ending)", money(ndEnd + depEnd - accEnd)], ["Not being depreciated", money(ndEnd)], ["Being depreciated (gross)", money(depEnd)], ["Accumulated depreciation", money(accEnd)]],
         [f.framework === "GASB 34" ? "Capital asset activity presented in the format of a GASB 34 capital asset note disclosure. Infrastructure reported using the modified approach is not depreciated." : "Capital asset activity presented for an organization reporting under FASB ASC 360."]);

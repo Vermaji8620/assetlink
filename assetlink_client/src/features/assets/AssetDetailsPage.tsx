@@ -16,7 +16,7 @@ import { RecordNotFound } from "@/features/system/SystemPages";
 import { DispositionModal } from "@/features/dispositions/DispositionModal";
 import { annualSchedule, assetValues, depreciableBase, grossCost, isDepreciable } from "@/lib/depreciation";
 import { buildPdf, savePdf } from "@/utils/export";
-import { cn, fmtBytes, fmtDate, fmtDateTime, fmtUSD, monthLabel } from "@/utils/format";
+import { cn, fmtBytes, fmtDate, fmtDateTime, fmtUSD } from "@/utils/format";
 import type { AssetDocument } from "@/types";
 
 type Tab = "overview" | "depreciation" | "documents" | "grant" | "activity";
@@ -51,7 +51,7 @@ export function AssetDetailsPage() {
   if (error) return <Alert tone="red">{error}</Alert>;
   if (!asset) return <RecordNotFound kind="Asset" back="/assets" />;
 
-  const asOf = asset.status === "Disposed" && asset.disposal ? asset.disposal.date : state.live ? r.asOf : r.posted;
+  const asOf = asset.status === "Disposed" && asset.disposal ? asset.disposal.date : r.asOf;
   const v = assetValues(asset, asOf);
   const grant = data.grants.find((g) => g.id === asset.grantId);
   const history = data.audit.filter((a) => a.recordId === asset.id || a.description.includes(asset.name));
@@ -65,8 +65,8 @@ export function AssetDetailsPage() {
       org: `${org.name} — ${org.department}`, title: `Asset Summary: ${asset.name}`, subtitle: `${asset.id} · Values as of ${fmtDate(asOf)}`, generatedBy: `${user.firstName} ${user.lastName}`,
       sections: [
         { heading: "Asset information", keyValues: [["Category", asset.category], ["Department", asset.department], ["Location", asset.location], ["Responsible person", asset.responsible], ["Status", asset.status], ["Condition", asset.condition], ["Acquisition date", fmtDate(asset.acquisitionDate)], ["In-service date", fmtDate(asset.inServiceDate)]] },
-        { heading: "Financial summary", keyValues: [["Acquisition cost", fmtUSD(asset.acquisitionCost)], ["Additional capitalized costs", fmtUSD(asset.additionalCosts)], ["Salvage value", fmtUSD(asset.salvageValue)], ["Method", asset.method], ["Useful life", asset.usefulLifeYears ? `${asset.usefulLifeYears} years` : "Not applicable"], ["Accumulated depreciation", fmtUSD(v.accumulated)], ["Net book value", fmtUSD(v.nbv)], ["Depreciation posted through", fmtDate(asset.depreciatedThrough)]] },
-        ...(schedule.length ? [{ heading: "Depreciation schedule", table: { head: ["Fiscal year", "Beginning NBV", "Depreciation", "Accumulated", "Ending NBV", "Status"], body: schedule.map((s) => [s.label, fmtUSD(s.beginning), fmtUSD(s.depreciation), fmtUSD(s.accumulated), fmtUSD(s.ending), s.posted ? "Posted" : "Projected"]), rightAlignFrom: 1 } }] : []),
+        { heading: "Financial summary", keyValues: [["Acquisition cost", fmtUSD(asset.acquisitionCost)], ["Additional capitalized costs", fmtUSD(asset.additionalCosts)], ["Salvage value", fmtUSD(asset.salvageValue)], ["Method", asset.method], ["Useful life", asset.usefulLifeYears ? `${asset.usefulLifeYears} years` : "Not applicable"], ["Accumulated depreciation", fmtUSD(v.accumulated, true)], ["Net book value", fmtUSD(v.nbv, true)], ["Depreciation posted through", fmtDate(asset.depreciatedThrough)]] },
+        ...(schedule.length ? [{ heading: "Depreciation schedule", table: { head: ["Fiscal year", "Beginning NBV", "Depreciation", "Accumulated", "Ending NBV", "Status"], body: schedule.map((s) => [s.label, fmtUSD(s.beginning, true), fmtUSD(s.depreciation, true), fmtUSD(s.accumulated, true), fmtUSD(s.ending, true), s.posted ? "Posted" : "Projected"]), rightAlignFrom: 1 } }] : []),
         ...(grant ? [{ heading: "Grant information", paragraphs: [`${grant.name} (${grant.id}), ${grant.funder}. Grant-funded amount: ${fmtUSD(asset.grantAmount ?? 0)}.`, `Restrictions: ${asset.restrictions ?? grant.restrictions.map((x) => x.text).join(" ")}`] }] : []),
         { paragraphs: ["Unaudited. Generated from the AssetLink capital asset register."] },
       ],
@@ -110,8 +110,8 @@ export function AssetDetailsPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <StatCard label="Acquisition Cost" value={fmtUSD(grossCost(asset))} sub={asset.additionalCosts ? `Includes ${fmtUSD(asset.additionalCosts)} additional costs` : `Acquired ${fmtDate(asset.acquisitionDate)}`} />
-        <StatCard label="Accumulated Depreciation" value={fmtUSD(v.accumulated)} sub={depreciable ? `Posted through ${monthLabel(asset.depreciatedThrough)}` : "Not depreciated"} tone="neutral" />
-        <StatCard label="Current Net Book Value" value={fmtUSD(v.nbv)} sub={`As of ${fmtDate(asOf)}`} tone="sky" />
+        <StatCard label="Accumulated Depreciation" value={fmtUSD(v.accumulated, true)} sub={depreciable ? `As of ${fmtDate(asOf)}` : "Not depreciated"} tone="neutral" />
+        <StatCard label="Current Net Book Value" value={fmtUSD(v.nbv, true)} sub={`As of ${fmtDate(asOf)}`} tone="sky" />
         <div className="card p-4 sm:p-5">
           <div className="text-[13px] font-medium text-ink-500">Remaining Useful Life</div>
           <div className="mt-2 text-[22px] font-semibold tabular">{v.remainingMonths === null ? "—" : `${Math.floor(v.remainingMonths / 12)}y ${v.remainingMonths % 12}m`}</div>
@@ -168,8 +168,8 @@ export function AssetDetailsPage() {
                       {schedule.map((s) => (
                         <tr key={s.label} className={cn(!s.posted && "text-ink-500")}>
                           <td className="td font-medium text-ink-900">{s.label}</td><td className="td">{fmtDate(s.periodEnd)}</td>
-                          <td className="td text-right tabular">{fmtUSD(s.beginning)}</td><td className="td text-right tabular">{fmtUSD(s.depreciation)}</td>
-                          <td className="td text-right tabular">{fmtUSD(s.accumulated)}</td><td className="td text-right tabular font-medium text-ink-900">{fmtUSD(s.ending)}</td>
+                          <td className="td text-right tabular">{fmtUSD(s.beginning, true)}</td><td className="td text-right tabular">{fmtUSD(s.depreciation, true)}</td>
+                          <td className="td text-right tabular">{fmtUSD(s.accumulated, true)}</td><td className="td text-right tabular font-medium text-ink-900">{fmtUSD(s.ending, true)}</td>
                           <td className="td">{s.posted ? <Badge tone="green">Posted</Badge> : <Badge>Projected</Badge>}</td>
                         </tr>
                       ))}

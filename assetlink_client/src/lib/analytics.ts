@@ -56,8 +56,16 @@ export function availableFiscalYears(data: OrgData) {
   return [...years].sort((a, b) => b - a);
 }
 
-/** Reporting "as of" date for a fiscal year: FY end or the latest posted period, whichever is earlier. */
-export const asOfFor = (data: OrgData, fy: number) => minDate(fyEnd(fy, data.org.fiscalYearStartMonth), data.registerAsOf ?? latestPosted(data));
+/** Include recorded activity through the requested period, including posted month-end entries. */
+export function reportingCutoff(data: OrgData, periodEnd: string) {
+  const posted = latestPosted(data);
+  const available = data.registerAsOf
+    ? data.runs.length ? maxDate(data.registerAsOf, posted) : data.registerAsOf
+    : posted;
+  return minDate(periodEnd, available);
+}
+
+export const asOfFor = (data: OrgData, fy: number) => reportingCutoff(data, fyEnd(fy, data.org.fiscalYearStartMonth));
 
 export function totals(assets: Asset[], asOf: string) {
   let gross = 0, accumulated = 0, count = 0, grantFunded = 0, depreciable = 0;
@@ -82,7 +90,7 @@ export function byCategory(assets: Asset[], asOf: string) {
 }
 
 export function byDepartment(assets: Asset[], asOf: string, departments: string[]) {
-  return departments
+  return [...new Set([...departments, ...assets.map(asset => asset.department)])]
     .map((d) => {
       const t = totals(assets.filter((a) => a.department === d), asOf);
       return { department: d, gross: t.gross, nbv: t.nbv, count: t.count };
@@ -95,9 +103,9 @@ export function byDepartment(assets: Asset[], asOf: string, departments: string[
 export function valueOverTime(assets: Asset[], asOf: string) {
   const out: { period: string; gross: number; nbv: number; accumulated: number; count: number }[] = [];
   for (let i = 11; i >= 0; i--) {
-    const p = addMonthsEnd(asOf, -i);
+    const p = i === 0 ? asOf : addMonthsEnd(asOf, -i);
     const t = totals(assets, p);
-    out.push({ period: p, gross: Math.round(t.gross), nbv: Math.round(t.nbv), accumulated: Math.round(t.accumulated), count: t.count });
+    out.push({ period: p, gross: t.gross, nbv: t.nbv, accumulated: t.accumulated, count: t.count });
   }
   return out;
 }

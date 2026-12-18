@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { AppColumnDef } from "@/components/tables/DataTable";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -41,6 +41,8 @@ function Users_() {
   const [statusF, setStatusF] = useState("");
   const [modal, setModal] = useState<{ mode: "invite" | "edit"; user?: User } | null>(null);
   const [toggle, setToggle] = useState<User | null>(null);
+  const roleUpdateInFlight = useRef(false);
+  const [savingRole, setSavingRole] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [previewInvite, setPreviewInvite] = useState<{ url: string; orgId: string } | null>(null);
   const previewInviteUrl = previewInvite?.orgId === org.id ? previewInvite.url : undefined;
@@ -80,8 +82,23 @@ function Users_() {
     { accessorKey: "role", header: "Role", cell: (c) => !canManageMemberRole(myRole, c.row.original.role) || isLastAdministrator(c.row.original)
       ? <span>{c.row.original.role}</span> : (
       <div onClick={(e) => e.stopPropagation()}>
-        <Select aria-label={`Change role for ${c.row.original.firstName} ${c.row.original.lastName}`} className="h-8 text-[13px] min-w-[200px]" value={c.row.original.role}
-          onChange={async (e) => { const role = e.target.value as Role; try { await actions.updateUser(c.row.original.id, { role }); toast.success("Role updated", `${c.row.original.firstName} ${c.row.original.lastName} is now ${e.target.value}.`); } catch (error) { toast.error("Could not update role", error instanceof Error ? error.message : undefined); } }}>
+        <Select aria-label={`Change role for ${c.row.original.firstName} ${c.row.original.lastName}`} className="h-8 text-[13px] min-w-[200px]" value={c.row.original.role} disabled={savingRole}
+          onChange={async (e) => {
+            const role = e.currentTarget.value as Role;
+            const { id, firstName, lastName } = c.row.original;
+            if (roleUpdateInFlight.current || role === c.row.original.role || !assignableRoles.includes(role)) return;
+            roleUpdateInFlight.current = true;
+            setSavingRole(true);
+            try {
+              await actions.updateUser(id, { role });
+              toast.success("Role updated", `${firstName} ${lastName} is now ${role}.`);
+            } catch (error) {
+              toast.error("Could not update role", error instanceof Error ? error.message : undefined);
+            } finally {
+              roleUpdateInFlight.current = false;
+              setSavingRole(false);
+            }
+          }}>
           {assignableRoles.map((r) => <option key={r}>{r}</option>)}
         </Select>
       </div>
@@ -117,7 +134,7 @@ function Users_() {
         </div>
       );
     } },
-  ], [me.id, org.id, org.departments, myRole, activeAdministrators, state.live, actions, reset, toast]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [me.id, org.id, org.departments, myRole, activeAdministrators, state.live, actions, reset, toast, savingRole]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-6">

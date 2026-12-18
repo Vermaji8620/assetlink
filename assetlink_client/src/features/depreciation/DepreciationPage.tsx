@@ -22,7 +22,7 @@ type Filter = "all" | "Straight-Line" | "Declining Balance" | "Units of Producti
 export function DepreciationPage() {
   const { data, org, can, actions } = useApp();
   const r = useReporting();
-  const rows = useAssetRows(r.posted);
+  const rows = useAssetRows(r.asOf);
   const params = useSearchParams();
   const router = useRouter();
   const toast = useToast();
@@ -34,8 +34,8 @@ export function DepreciationPage() {
     if (params.get("run") === "1" && can("depreciation:run")) { setPreselect(params.get("asset") ?? undefined); setWizard(true); }
   }, [params, can]);
 
-  const onB = rows.filter((a) => onBooks(a, r.posted) || (a.status !== "Disposed" && a.status !== "Draft"));
-  const dep = onB.filter((a) => isDepreciable(a.method) && a.status !== "Disposed");
+  const onB = rows.filter((a) => onBooks(a, r.asOf));
+  const dep = onB.filter((a) => isDepreciable(a.method));
   const statusOf = (a: AssetRow) =>
     !isDepreciable(a.method) ? { label: a.method === "Modified Approach" ? "Modified approach" : "Non-depreciable", tone: "neutral" as const }
       : !a.usefulLifeYears ? { label: "Missing useful life", tone: "red" as const }
@@ -47,24 +47,24 @@ export function DepreciationPage() {
     const total = dep.reduce((s, a) => s + a.acquisitionCost + a.additionalCosts, 0);
     const acc = dep.reduce((s, a) => s + a.accumulated, 0);
     const remaining = dep.reduce((s, a) => s + Math.max(0, depreciableBase(a) - a.accumulated), 0);
-    const current = dep.reduce((s, a) => s + (a.usefulLifeYears ? monthlyDepreciation(a, r.open) : 0), 0);
+    const current = dep.reduce((s, a) => s + (a.usefulLifeYears && onBooks(a, r.open) ? monthlyDepreciation(a, r.open) : 0), 0);
     return { total, acc, remaining, current, pending: dep.filter((a) => a.pending).length };
   }, [dep, r.open]);
 
-  const shown = onB.filter((a) => a.status !== "Disposed").filter((a) => filter === "all" ? true : filter === "pending" ? a.pending : a.method === filter);
+  const shown = onB.filter((a) => filter === "all" ? true : filter === "pending" ? a.pending : a.method === filter);
   const columns = useMemo<AppColumnDef<AssetRow>[]>(() => [
     { accessorKey: "name", header: "Asset", cell: (c) => <div><Link href={`/assets/${c.row.original.id}`} onClick={(e) => e.stopPropagation()} className="font-medium text-ink-900 hover:text-brand-600">{c.row.original.name}</Link><div className="text-[12px] text-ink-500 tabular">{c.row.original.id}</div></div> },
     { accessorKey: "acquisitionCost", header: "Acquisition Cost", meta: { align: "right" }, cell: (c) => fmtUSD(c.row.original.acquisitionCost + c.row.original.additionalCosts) },
     { accessorKey: "salvageValue", header: "Salvage Value", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
     { accessorKey: "usefulLifeYears", header: "Useful Life", meta: { align: "right" }, cell: (c) => (c.getValue() ? `${c.getValue()} yrs` : isDepreciable(c.row.original.method) ? <span className="text-danger-700 font-medium">Missing</span> : "—") },
     { accessorKey: "method", header: "Depreciation Method" },
-    { id: "current", accessorFn: (a) => (isDepreciable(a.method) && a.usefulLifeYears ? monthlyDepreciation(a, r.open) : 0), header: `Current Period (${monthLabel(r.open)})`, meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number, true) },
+    { id: "current", accessorFn: (a) => (isDepreciable(a.method) && a.usefulLifeYears && onBooks(a, r.open) ? monthlyDepreciation(a, r.open) : 0), header: `Open Period Estimate (${monthLabel(r.open)})`, meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number, true) },
     { accessorKey: "accumulated", header: "Accumulated Depreciation", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
-    { accessorKey: "nbv", header: "Net Book Value", meta: { align: "right" }, cell: (c) => <span className="font-medium text-ink-900">{fmtUSD(c.getValue() as number)}</span> },
-    { id: "status", accessorFn: (a) => statusOf(a).label, header: "Calculation Status", cell: (c) => { const s = statusOf(c.row.original); return <Badge tone={s.tone} dot>{s.label}</Badge>; } },
-  ], [r.open, r.posted]); // eslint-disable-line react-hooks/exhaustive-deps
+    { accessorKey: "nbv", header: "Net Book Value", meta: { align: "right" }, cell: (c) => <span className="font-medium text-ink-900">{fmtUSD(c.getValue() as number, true)}</span> },
+    { id: "status", accessorFn: (a) => statusOf(a).label, header: "Current Calculation Status", cell: (c) => { const s = statusOf(c.row.original); return <Badge tone={s.tone} dot>{s.label}</Badge>; } },
+  ], [r.open, r.posted, r.asOf]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const count = (m: Filter) => onB.filter((a) => a.status !== "Disposed" && (m === "pending" ? a.pending : a.method === m)).length;
+  const count = (m: Filter) => onB.filter((a) => m === "pending" ? a.pending : a.method === m).length;
 
   return (
     <div className="space-y-6">
@@ -72,8 +72,8 @@ export function DepreciationPage() {
         actions={<>
           <Button variant="secondary" icon={<CalendarRange className="h-4 w-4" />} href="/depreciation/schedules">Schedules & Runs</Button>
           <Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={() => {
-            downloadCSV(`AssetLink_Depreciation_${org.shortName}_${r.posted}.csv`, ["Asset ID", "Asset", "Cost", "Salvage", "Useful Life", "Method", `Current Period ${monthLabel(r.open)}`, "Accumulated", "Net Book Value", "Status"],
-              shown.map((a) => [a.id, a.name, a.acquisitionCost + a.additionalCosts, a.salvageValue, a.usefulLifeYears ?? "", a.method, isDepreciable(a.method) && a.usefulLifeYears ? monthlyDepreciation(a, r.open).toFixed(2) : 0, a.accumulated.toFixed(2), a.nbv.toFixed(2), statusOf(a).label]));
+            downloadCSV(`AssetLink_Depreciation_${org.shortName}_${r.asOf}.csv`, ["Asset ID", "Asset", "Cost", "Salvage", "Useful Life", "Method", `Current Period ${monthLabel(r.open)}`, "Accumulated", "Net Book Value", "Status"],
+              shown.map((a) => [a.id, a.name, a.acquisitionCost + a.additionalCosts, a.salvageValue, a.usefulLifeYears ?? "", a.method, isDepreciable(a.method) && a.usefulLifeYears && onBooks(a, r.open) ? monthlyDepreciation(a, r.open).toFixed(2) : 0, a.accumulated.toFixed(2), a.nbv.toFixed(2), statusOf(a).label]));
             actions.logExport("Depreciation", "Exported depreciation table (CSV)"); toast.success("Depreciation table exported");
           }}>Export CSV</Button>
           {can("depreciation:run") && <Button icon={<Play className="h-4 w-4" />} onClick={() => { setPreselect(undefined); setWizard(true); }}>Run Depreciation</Button>}
@@ -82,9 +82,9 @@ export function DepreciationPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         <StatCard label="Total Depreciable Asset Value" value={fmtUSD(metrics.total)} sub={`${dep.length} depreciable assets`} icon={<Wallet className="h-4 w-4" />} />
         <StatCard label="Current Period Depreciation" value={fmtUSD(metrics.current)} sub={`Estimate for ${monthLabel(r.open)}`} icon={<TrendingDown className="h-4 w-4" />} tone="sky" />
-        <StatCard label="Accumulated Depreciation" value={fmtUSD(metrics.acc)} sub={`Through ${fmtDate(r.posted)}`} icon={<Layers className="h-4 w-4" />} tone="neutral" />
+        <StatCard label="Accumulated Depreciation" value={fmtUSD(metrics.acc)} sub={`Through ${fmtDate(r.asOf)}`} icon={<Layers className="h-4 w-4" />} tone="neutral" />
         <StatCard label="Remaining Depreciable Value" value={fmtUSD(metrics.remaining)} sub="Base less accumulated" icon={<Calculator className="h-4 w-4" />} tone="neutral" />
-        <StatCard label="Assets Pending Calculation" value={metrics.pending} sub={metrics.pending ? "Behind the latest period or missing setup" : "All assets current"} icon={<Hourglass className="h-4 w-4" />} tone={metrics.pending ? "amber" : "green"} />
+        <StatCard label="Current Assets Pending Calculation" value={metrics.pending} sub={metrics.pending ? "Behind the latest period or missing setup" : "All assets current"} icon={<Hourglass className="h-4 w-4" />} tone={metrics.pending ? "amber" : "green"} />
       </div>
 
       <Card>
