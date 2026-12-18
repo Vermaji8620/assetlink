@@ -69,7 +69,7 @@ export function DispositionsPage() {
   };
 
   const columns = useMemo<AppColumnDef<Row>[]>(() => [
-    { accessorKey: "id", header: "Request", cell: (c) => <span className="font-medium text-ink-900 tabular">{c.getValue() as string}</span> },
+    { id: "reference", accessorFn: (d) => d.reference ?? d.id, header: "Request", cell: (c) => <span className="font-medium text-ink-900 tabular">{c.getValue() as string}</span> },
     { accessorKey: "assetName", header: "Asset", cell: (c) => <div><div className="font-medium text-ink-900 flex items-center gap-1.5">{c.row.original.assetName}{c.row.original.grantId && <AlertTriangle className="h-3.5 w-3.5 text-warning-600" aria-label="Grant-restricted" />}</div><div className="text-[12px] text-ink-500 tabular">{c.row.original.assetId}</div></div> },
     { accessorKey: "method", header: "Method" },
     { accessorKey: "proposedDate", header: "Proposed Date", cell: (c) => fmtDate(c.getValue() as string) },
@@ -101,7 +101,7 @@ export function DispositionsPage() {
           empty={<EmptyState icon={<Archive className="h-5 w-5" />} title={tab === "open" ? "No dispositions in progress" : "No dispositions"} body="Start a disposition from an asset’s detail page or with New Disposition." action={can("disposition:request") ? <Button onClick={() => setOpen(true)}>New Disposition</Button> : undefined} />} />
       </Card>
 
-      <Drawer open={!!current} onClose={closeRecord} width="max-w-xl" title={current ? `${current.id} · ${current.assetName}` : ""} description={current && <DispositionBadge status={current.status} />}
+      <Drawer open={!!current} onClose={closeRecord} width="max-w-xl" title={current ? `${current.reference ?? current.id} · ${current.assetName}` : ""} description={current && <DispositionBadge status={current.status} />}
         footer={current && (() => {
           const n = nextAction(current);
           return (<>

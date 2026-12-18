@@ -581,7 +581,7 @@ function createActions(set: SetState, get: () => AppState) {
     async createDisposition(input: Omit<Disposition, "id" | "createdAt" | "history" | "requestedBy">, operationId?: string) {
       if (get().live) {
         const result = await writeRecords("/dispositions", { ...input, operationId });
-        return result.disposition!.reference ?? result.disposition!.id;
+        return result.disposition!.id;
       }
       const id = `DSP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
       mutateOrg((d) => {

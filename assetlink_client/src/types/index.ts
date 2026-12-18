@@ -162,6 +162,7 @@ export type DispositionStatus = "Draft" | "Pending Review" | "Approved" | "Compl
 
 export interface Disposition {
   id: string;
+  reference?: string;
   assetId: string;
   reason: string;
   method: DispositionMethod;
@@ -169,6 +170,7 @@ export interface Disposition {
   proceeds: number;
   costs: number;
   status: DispositionStatus;
+  originalStatus?: "Active" | "Under Review";
   grantReviewAcknowledged: boolean;
   requestedBy: string;
   createdAt: string;
