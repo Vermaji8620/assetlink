@@ -21,12 +21,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[60] flex w-[min(92vw,380px)] flex-col gap-2" aria-live="polite" aria-atomic="false">
+      <div className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[60] mx-auto flex max-h-[min(45dvh,24rem)] w-auto max-w-[380px] flex-col-reverse gap-2 overflow-y-auto sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-[min(92vw,380px)] sm:flex-col" aria-live="polite" aria-atomic="false">
         {toasts.map((t) => {
           const Icon = { success: CheckCircle2, error: XCircle, info: Info, warning: AlertTriangle }[t.tone];
           const c = { success: "text-success-600", error: "text-danger-600", info: "text-brand-500", warning: "text-warning-600" }[t.tone];
           return (
-            <div key={t.id} role={t.tone === "error" ? "alert" : "status"} className="flex gap-3 rounded-xl border border-line bg-surface p-3.5 shadow-pop animate-slideUp">
+            <div key={t.id} role={t.tone === "error" ? "alert" : "status"} className="flex shrink-0 gap-3 break-words rounded-xl border border-line bg-surface p-3.5 shadow-pop animate-slideUp">
               <Icon className={cn("h-5 w-5 shrink-0", c)} aria-hidden />
               <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-semibold text-ink-900">{t.title}</div>

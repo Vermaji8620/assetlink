@@ -33,7 +33,7 @@ export function CompliancePage() {
 function WorkspaceCompliance() {
   const { data, org, state, can, actions, user } = useApp();
   const toast = useToast();
-  const [status, setStatus] = useState<ReviewStatus | "open" | "all">("open");
+  const [status, setStatus] = useState<ReviewStatus | "open" | "all">("all");
   const [dept, setDept] = useState("");
   const [category, setCategory] = useState<ComplianceCategory | "">("");
   const [sel, setSel] = useState<string | null>(null);
@@ -130,11 +130,12 @@ function WorkspaceCompliance() {
       <Card>
         <div className="flex flex-wrap items-end justify-between gap-3 px-4 pt-3">
           <Tabs value={status} onChange={setStatus} tabs={[
+            { value: "all", label: "All" },
             { value: "open", label: "Open", count: data.compliance.filter((c) => c.status === "Requires Attention" || c.status === "Pending Review").length },
             { value: "Requires Attention", label: "Requires Attention", count: data.compliance.filter((c) => c.status === "Requires Attention").length },
             { value: "Pending Review", label: "Pending Review", count: data.compliance.filter((c) => c.status === "Pending Review").length },
             { value: "Reviewed", label: "Reviewed", count: data.compliance.filter((c) => c.status === "Reviewed").length },
-            { value: "Not Applicable", label: "Not Applicable" }, { value: "all", label: "All" },
+            { value: "Not Applicable", label: "Not Applicable" },
           ]} />
           <div className="w-56 pb-2"><Select aria-label="Filter by department" className="h-9 text-[13px]" value={dept} onChange={(e) => setDept(e.target.value)}><option value="">All departments</option>{depts.map((d) => <option key={d}>{d}</option>)}</Select></div>
           {category && <Button size="sm" variant="ghost" onClick={() => setCategory("")}>Clear category filter</Button>}

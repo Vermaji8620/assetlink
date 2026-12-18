@@ -714,6 +714,13 @@ function createActions(set: SetState, get: () => AppState) {
       }
       const prev = state.users.find((user) => user.id === id);
       if (!prev) return;
+      const orgId = state.session?.orgId;
+      const activeAdministrators = orgId ? state.users.filter((user) => user.orgIds.includes(orgId)
+        && user.role === "Organization Administrator" && user.status === "Active").length : 0;
+      const removesLastAdministrator = prev.role === "Organization Administrator" && prev.status === "Active"
+        && activeAdministrators <= 1
+        && ((patch.role !== undefined && patch.role !== "Organization Administrator") || patch.status === "Deactivated");
+      if (removesLastAdministrator) throw new Error("Keep at least one active organization administrator.");
       set((s) => ({ ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }));
       const changes = (Object.keys(patch) as (keyof User)[]).filter((key) => prev[key] !== patch[key])
         .map((key) => ({ field: String(key), from: String(prev[key]), to: String(patch[key]) }));

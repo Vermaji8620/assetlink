@@ -436,12 +436,16 @@ authRouter.patch("/members/:id", action(async (db, req, res) => {
     if (!canManageMemberRole(editor.role, target.role) || (patch.role && !canManageMemberRole(editor.role, patch.role))) {
       throw new AuthError(403, "FORBIDDEN", "You cannot manage this member or assign that role.");
     }
-    if ((patch.department && patch.department !== target.department) || (patch.status === "Active" && target.status !== "Active")) {
+    // A legacy department should not block unrelated updates such as reactivation.
+    // Validate only when the request changes the member's department.
+    if (patch.department && patch.department !== target.department) {
       const org = await organizations(db).findOne({ _id: actor.orgId }, { session: tx });
-      if (!org?.departments.includes(patch.department ?? target.department)) throw invalid("Choose a department configured in this workspace.");
+      if (!org?.departments.includes(patch.department)) throw invalid("Choose a department configured in this workspace.");
     }
     if (target.status === "Invited" && patch.status) throw conflict("The invited person must accept through their email link.");
-    if (target.role === ROLES[0] && target.status === "Active" && ((patch.role && patch.role !== ROLES[0]) || patch.status === "Deactivated")) {
+    const removesAdministrator = target.role === ROLES[0] && target.status === "Active"
+      && ((patch.role !== undefined && patch.role !== ROLES[0]) || patch.status === "Deactivated");
+    if (removesAdministrator) {
       const other = await members(db).findOne({ orgId: actor.orgId, role: ROLES[0], status: "Active", _id: { $ne: target._id } }, { session: tx });
       if (!other) throw conflict("Keep at least one active organization administrator.");
     }
