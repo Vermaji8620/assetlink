@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { Bell, Building2, Calculator, FlaskConical, ImagePlus, Pencil, Plus, RotateCcw, Timer, Trash2, X } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -9,11 +8,10 @@ import { Alert, Button, Card, Checkbox, ConfirmDialog, Field, Input, Select, Swi
 import { useToast } from "@/components/feedback";
 import { RequirePermission } from "@/features/system/SystemPages";
 import { CATEGORIES } from "@/lib/analytics";
-import { request } from "@/services/mockApi";
 import { cn } from "@/utils/format";
 import type { AssetCategory, DepreciationMethod, Organization, Role } from "@/types";
 
-type Section = "organization" | "accounting" | "notifications" | "demo";
+type Section = "organization" | "accounting" | "notifications";
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const ROLES: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant", "Auditor"];
 
@@ -22,10 +20,11 @@ export function SettingsPage() {
 }
 
 function Settings_() {
+  const { org } = useApp();
   const [section, setSection] = useState<Section>("organization");
   const nav: { id: Section; label: string; icon: typeof Bell }[] = [
     { id: "organization", label: "Organization", icon: Building2 }, { id: "accounting", label: "Accounting", icon: Calculator },
-    { id: "notifications", label: "Notifications", icon: Bell }, { id: "demo", label: "Workspace Data", icon: FlaskConical },
+    { id: "notifications", label: "Notifications", icon: Bell },
   ];
   return (
     <div>
@@ -40,10 +39,9 @@ function Settings_() {
           ))}
         </nav>
         <div className="min-w-0">
-          {section === "organization" && <OrgSettings />}
-          {section === "accounting" && <AccountingSettings />}
+          {section === "organization" && <OrgSettings key={org.id} />}
+          {section === "accounting" && <AccountingSettings key={org.id} />}
           {section === "notifications" && <NotificationSettings />}
-          {section === "demo" && <DemoSettings />}
         </div>
       </div>
     </div>
@@ -54,7 +52,7 @@ function SaveBar({ dirty, saving, onSave, onReset }: { dirty: boolean; saving: b
   return (
     <div className="flex items-center justify-end gap-2 border-t border-line px-6 py-4">
       {dirty && <span className="mr-auto text-[12.5px] text-warning-700">Unsaved changes</span>}
-      <Button variant="ghost" disabled={!dirty} onClick={onReset}>Discard</Button>
+      <Button variant="ghost" disabled={!dirty || saving} onClick={onReset}>Discard</Button>
       <Button disabled={!dirty} loading={saving} onClick={onSave}>Save changes</Button>
     </div>
   );
@@ -66,6 +64,9 @@ function OrgSettings() {
   const pick = (o: Organization) => ({ name: o.name, department: o.department, type: o.type, address: o.address, phone: o.phone, email: o.email, currency: o.currency, logoUrl: o.logoUrl });
   const [v, setV] = useState(pick(org));
   const [saving, setSaving] = useState(false);
+  const [readingLogo, setReadingLogo] = useState(false);
+  const logoReader = useRef<FileReader | null>(null);
+  useEffect(() => () => { logoReader.current?.abort(); logoReader.current = null; }, []);
   useEffect(() => setV(pick(org)), [org]);
   const dirty = JSON.stringify(v) !== JSON.stringify(pick(org));
   const err = v.name.trim().length < 2 ? "Enter an organization name" : v.email && !/^\S+@\S+\.\S+$/.test(v.email) ? "email" : null;
@@ -80,28 +81,46 @@ function OrgSettings() {
           <div className="flex gap-2">
             <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-line-strong bg-surface px-4 text-[13px] font-medium hover:bg-canvas">
               <ImagePlus className="h-4 w-4" /> Upload logo
-              <input type="file" accept="image/*" className="sr-only" onChange={(e) => {
-                const f = e.target.files?.[0]; if (!f) return;
+              <input type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                if (!["image/png", "image/jpeg"].includes(f.type)) { toast.error("Choose a PNG or JPEG logo"); return; }
                 if (f.size > 150_000) { toast.error("Logo is too large", "Use an image under 150 KB."); return; }
-                const r = new FileReader(); r.onload = () => setV((x) => ({ ...x, logoUrl: String(r.result) })); r.readAsDataURL(f);
+                logoReader.current?.abort();
+                const reader = new FileReader();
+                logoReader.current = reader;
+                setReadingLogo(true);
+                reader.onload = () => {
+                  if (logoReader.current === reader && typeof reader.result === "string") setV(x => ({ ...x, logoUrl: reader.result as string }));
+                };
+                reader.onerror = () => toast.error("Could not read the logo");
+                reader.onloadend = () => {
+                  if (logoReader.current === reader) { logoReader.current = null; setReadingLogo(false); }
+                };
+                reader.readAsDataURL(f);
               }} />
             </label>
-            {v.logoUrl && <Button variant="ghost" size="md" onClick={() => setV((x) => ({ ...x, logoUrl: undefined }))}>Remove</Button>}
+            {v.logoUrl && <Button variant="ghost" size="md" disabled={readingLogo || saving} onClick={() => setV((x) => ({ ...x, logoUrl: null }))}>Remove</Button>}
           </div>
         </div>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           <Field label="Organization name" htmlFor="o-name" error={v.name.trim().length < 2 ? "Enter an organization name" : undefined} required><Input id="o-name" value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
           <Field label="Department / unit" htmlFor="o-dept"><Input id="o-dept" value={v.department} onChange={(e) => setV({ ...v, department: e.target.value })} /></Field>
           <Field label="Organization type" htmlFor="o-type" hint="Changing type does not change the accounting framework automatically."><Select id="o-type" value={v.type} onChange={(e) => setV({ ...v, type: e.target.value as Organization["type"] })}><option value="government">Government agency</option><option value="nonprofit">Nonprofit organization</option></Select></Field>
-          <Field label="Default currency" htmlFor="o-cur"><Select id="o-cur" value={v.currency} onChange={() => {}}><option value="USD">USD — US Dollar</option></Select></Field>
+          <Field label="Default currency" htmlFor="o-cur"><Select id="o-cur" value={v.currency} disabled><option value="USD">USD — US Dollar</option></Select></Field>
           <Field label="Address" htmlFor="o-addr" className="sm:col-span-2"><Input id="o-addr" value={v.address} onChange={(e) => setV({ ...v, address: e.target.value })} /></Field>
           <Field label="Contact phone" htmlFor="o-phone"><Input id="o-phone" value={v.phone} onChange={(e) => setV({ ...v, phone: e.target.value })} /></Field>
           <Field label="Contact email" htmlFor="o-email" error={err === "email" ? "Enter a valid email" : undefined}><Input id="o-email" type="email" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} /></Field>
         </div>
       </div>
-      <SaveBar dirty={dirty} saving={saving} onReset={() => setV(pick(org))} onSave={async () => {
+      <SaveBar dirty={dirty} saving={saving || readingLogo} onReset={() => setV(pick(org))} onSave={async () => {
+        if (readingLogo || saving) return;
         if (err) { toast.error("Check the highlighted fields"); return; }
-        setSaving(true); await request(() => actions.updateOrg({ ...v, name: v.name.trim() }, "Updated organization profile")); setSaving(false); toast.success("Organization settings saved");
+        setSaving(true);
+        try { await actions.updateOrg({ ...v, name: v.name.trim() }); toast.success("Organization settings saved"); }
+        catch (error) { toast.error("Could not save organization settings", error instanceof Error ? error.message : undefined); }
+        finally { setSaving(false); }
       }} />
     </Card>
   );
@@ -119,11 +138,12 @@ function AccountingSettings() {
   useEffect(() => setV(pick(org)), [org]);
   const dirty = JSON.stringify(v) !== JSON.stringify(pick(org));
   const inUse = (d: string) => data.assets.some((a) => a.department === d);
+  const accountingLocked = !!org.financialSettingsLocked || data.runs.length > 0 || data.dispositions.some(item => item.status === "Completed");
   const save = async () => {
     setSaving(true);
-    await request(() => actions.updateOrg(v, "Updated accounting settings"));
-    setSaving(false); setFyConfirm(false);
-    toast.success("Accounting settings saved");
+    try { await actions.updateOrg(v); setFyConfirm(false); toast.success("Accounting settings saved"); }
+    catch (error) { toast.error("Could not save accounting settings", error instanceof Error ? error.message : undefined); }
+    finally { setSaving(false); }
   };
 
   return (
@@ -132,10 +152,10 @@ function AccountingSettings() {
         <h2 className="text-[16px] font-semibold">Accounting</h2>
         <p className="text-[13px] text-ink-500">Framework, fiscal year and asset configuration.</p>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <Field label="Accounting framework" htmlFor="ac-fw"><Select id="ac-fw" value={v.framework} onChange={(e) => setV({ ...v, framework: e.target.value as Organization["framework"] })}><option>GASB 34</option><option>FASB ASC 360</option></Select></Field>
-          <Field label="Fiscal year start" htmlFor="ac-fy" hint={`Fiscal year ends ${MONTHS[(v.fiscalYearStartMonth + 10) % 12]}.`}><Select id="ac-fy" value={v.fiscalYearStartMonth} onChange={(e) => setV({ ...v, fiscalYearStartMonth: Number(e.target.value) })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Select></Field>
+          <Field label="Accounting framework" htmlFor="ac-fw" hint="Locked after financial postings or report generation."><Select id="ac-fw" disabled={accountingLocked} value={v.framework} onChange={(e) => setV({ ...v, framework: e.target.value as Organization["framework"] })}><option>GASB 34</option><option>FASB ASC 360</option></Select></Field>
+          <Field label="Fiscal year start" htmlFor="ac-fy" hint={`Fiscal year ends ${MONTHS[(v.fiscalYearStartMonth + 10) % 12]}.`}><Select id="ac-fy" disabled={accountingLocked} value={v.fiscalYearStartMonth} onChange={(e) => setV({ ...v, fiscalYearStartMonth: Number(e.target.value) })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Select></Field>
           <Field label="Capitalization threshold" htmlFor="ac-thr" error={!(v.capitalizationThreshold >= 0) ? "Enter a valid amount" : undefined}><Input id="ac-thr" prefix="$" type="number" min={0} value={v.capitalizationThreshold} onChange={(e) => setV({ ...v, capitalizationThreshold: Number(e.target.value) })} /></Field>
-          <Field label="Default depreciation method" htmlFor="ac-m"><Select id="ac-m" value={v.defaultMethod} onChange={(e) => setV({ ...v, defaultMethod: e.target.value as DepreciationMethod })}><option>Straight-Line</option><option>Declining Balance</option><option>Units of Production</option></Select></Field>
+          <Field label="Default depreciation method" htmlFor="ac-m"><Select id="ac-m" value={v.defaultMethod} onChange={(e) => setV({ ...v, defaultMethod: e.target.value as DepreciationMethod })}><option>Straight-Line</option><option>Declining Balance</option><option>Units of Production</option><option>Modified Approach</option><option>Non-Depreciable</option></Select></Field>
         </div>
         <fieldset className="mt-7">
           <legend className="text-[14px] font-semibold">Asset categories</legend>
@@ -181,55 +201,20 @@ function NotificationSettings() {
   const { state, actions } = useApp();
   const toast = useToast();
   const p = state.notificationPrefs;
-  const set = (k: keyof typeof p, v: boolean) => { actions.setNotificationPrefs({ ...p, [k]: v }); toast.success("Notification settings saved"); };
+  const set = async (k: keyof typeof p, v: boolean) => {
+    try { await actions.setNotificationPrefs({ [k]: v }); toast.success("Notification settings saved"); }
+    catch (error) { toast.error("Could not save notification settings", error instanceof Error ? error.message : undefined); }
+  };
   return (
     <Card className="p-6">
       <h2 className="text-[16px] font-semibold">Notifications</h2>
-      <p className="text-[13px] text-ink-500">Choose which reminders appear in your notification center. Saved in this browser.</p>
+      <p className="text-[13px] text-ink-500">Choose which reminders appear in your notification center. Saved to your account.</p>
       <div className="mt-6 space-y-5">
-        <Switch label="Depreciation reminders" description="Monthly depreciation runs and assets pending calculation" checked={p.depreciation} onChange={(v) => set("depreciation", v)} />
+        <Switch label="Depreciation reminders" description="Posted depreciation runs" checked={p.depreciation} onChange={(v) => set("depreciation", v)} />
         <Switch label="Compliance review reminders" description="Open review items, condition assessments and disposition approvals" checked={p.compliance} onChange={(v) => set("compliance", v)} />
-        <Switch label="Grant restriction reminders" description="New grant-funded assets and restriction review dates" checked={p.grants} onChange={(v) => set("grants", v)} />
+        <Switch label="Grant activity" description="Grant updates, restrictions and allocations" checked={p.grants} onChange={(v) => set("grants", v)} />
         <Switch label="Report notifications" description="When financial reports are generated" checked={p.reports} onChange={(v) => set("reports", v)} />
       </div>
     </Card>
-  );
-}
-
-function DemoSettings() {
-  const { role, actions } = useApp();
-  const router = useRouter();
-  const toast = useToast();
-  const [confirm, setConfirm] = useState<"reset" | "reload" | null>(null);
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="space-y-6">
-      <Card className="p-6">
-        <h2 className="text-[16px] font-semibold">Workspace Data</h2>
-        <p className="text-[13px] text-ink-500">Maintenance tools for administrators. Changes apply to this workspace.</p>
-        <div className="mt-6 divide-y divide-line rounded-xl border border-line">
-          <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-            <div><div className="text-[14px] font-medium">Reset workspace data</div><div className="text-[13px] text-ink-500">Restore both organizations, users and activity to their original state.</div></div>
-            <Button variant="danger" icon={<RotateCcw className="h-4 w-4" />} onClick={() => setConfirm("reset")}>Reset data</Button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-            <div><div className="text-[14px] font-medium">Restore default records</div><div className="text-[13px] text-ink-500">Replace this organization’s assets, grants, assessments and dispositions with the default records.</div></div>
-            <Button variant="secondary" onClick={() => setConfirm("reload")}>Restore records</Button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-            <div><div className="text-[14px] font-medium">View as role</div><div className="text-[13px] text-ink-500">Experience role-specific navigation and permissions.</div></div>
-            <div className="w-64"><Select aria-label="View as role" value={role} onChange={(e) => { actions.setRole(e.target.value as Role); toast.info(`Now viewing as ${e.target.value}`); if (e.target.value !== "Organization Administrator" && e.target.value !== "Finance Director") router.push("/dashboard"); }}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-            <div><div className="text-[14px] font-medium">Lock session</div><div className="text-[13px] text-ink-500">Signs you out immediately, as an inactivity timeout would.</div></div>
-            <Button variant="secondary" icon={<Timer className="h-4 w-4" />} onClick={() => { actions.signOut(); router.push("/session-expired"); }}>Lock now</Button>
-          </div>
-        </div>
-      </Card>
-      <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} loading={busy} tone={confirm === "reset" ? "danger" : "primary"}
-        title={confirm === "reset" ? "Reset all workspace data?" : "Restore default records?"} confirmLabel={confirm === "reset" ? "Reset data" : "Restore records"}
-        body={confirm === "reset" ? "Every change you made — assets, runs, grants, users, notes and activity — will be discarded. You’ll stay signed in." : "Assets, grants, assessments, dispositions and depreciation runs for this organization will be replaced with the default records."}
-        onConfirm={async () => { setBusy(true); await request(() => (confirm === "reset" ? actions.resetDemo() : actions.reloadSampleAssets())); setBusy(false); setConfirm(null); toast.success(confirm === "reset" ? "Workspace data reset" : "Default records restored"); router.push("/dashboard"); }} />
-    </div>
   );
 }

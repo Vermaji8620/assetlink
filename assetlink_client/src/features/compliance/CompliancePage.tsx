@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { BookOpen, CheckCircle2, Download, ExternalLink, MessageSquarePlus, ShieldCheck, UserCheck } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -36,6 +37,13 @@ function WorkspaceCompliance() {
   const [dept, setDept] = useState("");
   const [category, setCategory] = useState<ComplianceCategory | "">("");
   const [sel, setSel] = useState<string | null>(null);
+  const recordId = useSearchParams().get("record");
+  const router = useRouter();
+  useEffect(() => { if (recordId) { setSel(recordId); setNote(""); } }, [recordId]);
+  const closeRecord = () => {
+    setSel(null);
+    if (recordId) router.replace("/compliance", { scroll: false });
+  };
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -149,7 +157,7 @@ function WorkspaceCompliance() {
         ) : <EmptyState icon={<CheckCircle2 className="h-5 w-5" />} title="No pending compliance reviews" body="There are currently no outstanding review items in this workspace." />}
       </Card>
 
-      <Drawer open={!!current} onClose={() => setSel(null)} width="max-w-xl" title={current?.title ?? ""} description={current && <span className="flex flex-wrap gap-2 mt-1"><ReviewBadge status={current.status} /><SeverityBadge s={current.severity} /></span>}
+      <Drawer open={!!current} onClose={closeRecord} width="max-w-xl" title={current?.title ?? ""} description={current && <span className="flex flex-wrap gap-2 mt-1"><ReviewBadge status={current.status} /><SeverityBadge s={current.severity} /></span>}
         footer={current && canReview && (<>
           {current.status !== "Requires Attention" && current.status !== "Reviewed" && <Button variant="secondary" disabled={busy} onClick={() => save(() => actions.setComplianceStatus(current.id, "Requires Attention"), "Marked as requiring attention")}>Requires attention</Button>}
           {current.status !== "Reviewed" ? <Button icon={<CheckCircle2 className="h-4 w-4" />} disabled={busy} onClick={() => save(() => actions.setComplianceStatus(current.id, "Reviewed"), "Item marked as reviewed")}>Mark as reviewed</Button>

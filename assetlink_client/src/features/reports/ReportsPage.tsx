@@ -67,7 +67,9 @@ function WorkspaceReports() {
       const snapshot = state.live ? { ...data, ...await fetchReportData(org.id) } : data;
       const report = buildReport(key, def.title, snapshot, f);
       if (state.live) {
-        const row = await accountApi<ReportHistoryEntry>("/reports/history", { reportKey: key, title: def.title, filters: f }, "POST", org.id);
+        const row = await accountApi<ReportHistoryEntry>("/reports/history", {
+          reportKey: key, title: def.title, filters: f, settingsRevision: org.settingsRevision ?? 0,
+        }, "POST", org.id);
         setHistory(current => [row, ...current.filter(item => item.id !== row.id)]);
         setGenerated({ id: row.id, at: row.generatedAt, filters: f, key, report });
       } else {

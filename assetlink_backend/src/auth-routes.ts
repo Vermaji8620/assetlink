@@ -239,7 +239,7 @@ authRouter.post("/onboarding/complete", action(async (db, req, res) => {
     await organizations(db).insertOne(org, { session: tx });
     await members(db).insertOne({
       _id: uuid(), orgId: id, email: account.email, userId: account._id, firstName: account.firstName, lastName: account.lastName,
-      role: ROLES[0], status: "Active", department: "Finance", title: ROLES[0],
+      role: ROLES[0], status: "Active", department: departments.find(name => name.toLowerCase() === "finance") ?? departments[0], title: ROLES[0],
     }, { session: tx });
     const updated = await sessions(db).updateOne({ tokenDigest: session.tokenDigest }, { $set: { orgId: id } }, { session: tx });
     if (!updated.matchedCount) throw new AuthError(401, "SESSION_REQUIRED", "Sign in to continue.");
@@ -339,7 +339,15 @@ authRouter.post("/invitations", action(async (db, req, res) => {
   if (membership.role === ROLES[0] && actor.role !== ROLES[0]) throw new AuthError(403, "FORBIDDEN", "Only administrators can invite another administrator.");
   const copyInPreview = canCopyPreviewInvitation(actor, membership.email);
   if (!copyInPreview) requireMail();
-  try { await members(db).insertOne(membership); }
+  try {
+    await db.client.withSession(tx => tx.withTransaction(async () => {
+      const org = await organizations(db).findOneAndUpdate({ _id: actor.orgId }, { $inc: { membershipRevision: 1 } }, { session: tx, returnDocument: "after" });
+      const editor = await members(db).findOne({ _id: actor._id, status: "Active", role: { $in: [ROLES[0], ROLES[1]] } }, { session: tx });
+      if (!editor || (membership.role === ROLES[0] && editor.role !== ROLES[0])) throw new AuthError(403, "FORBIDDEN", "Your access changed. Refresh and try again.");
+      if (!org?.departments.includes(membership.department)) throw invalid("Choose a department configured in this workspace.");
+      await members(db).insertOne(membership, { session: tx });
+    }));
+  }
   catch (error) { if (duplicate(error)) throw conflict("This email already has a membership or invitation in this workspace."); throw error; }
   let emailDelivered = true;
   let previewInviteUrl: string | undefined;
@@ -415,6 +423,10 @@ authRouter.patch("/members/:id", action(async (db, req, res) => {
     if (!editor) throw new AuthError(403, "FORBIDDEN", "Your access changed. Refresh and try again.");
     const target = await members(db).findOne({ orgId: actor.orgId, $or: [{ userId: id }, { _id: id }] }, { session: tx });
     if (!target) throw new AuthError(404, "NOT_FOUND", "Member not found.");
+    if ((patch.department && patch.department !== target.department) || (patch.status === "Active" && target.status !== "Active")) {
+      const org = await organizations(db).findOne({ _id: actor.orgId }, { session: tx });
+      if (!org?.departments.includes(patch.department ?? target.department)) throw invalid("Choose a department configured in this workspace.");
+    }
     if (editor.role !== ROLES[0] && (patch.role === ROLES[0] || target.role === ROLES[0])) throw new AuthError(403, "FORBIDDEN", "Only administrators can manage administrators.");
     if (target.status === "Invited" && patch.status) throw conflict("The invited person must accept through their email link.");
     if (target.role === ROLES[0] && target.status === "Active" && ((patch.role && patch.role !== ROLES[0]) || patch.status === "Deactivated")) {

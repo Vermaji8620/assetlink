@@ -90,10 +90,9 @@ export function ProfilePage() {
         <div className="space-y-6">
           <Card className="p-5">
             <h2 className="text-[15px] font-semibold">Role & access</h2>
-            <div className="mt-3 flex items-center gap-2"><Badge tone="blue">{role}</Badge>{role !== user.role && <span className="text-[12px] text-ink-500">Previewing role (account role: {user.role})</span>}</div>
+            <div className="mt-3 flex items-center gap-2"><Badge tone="blue">{role}</Badge></div>
             <p className="mt-2 text-[13px] text-ink-500">{ROLE_DESCRIPTIONS[role]}</p>
             <ul className="mt-3 flex flex-wrap gap-1.5">{ROLE_PERMISSIONS[role].map((x) => <li key={x}><Badge>{x}</Badge></li>)}</ul>
-            {!state.live && <div className="mt-4"><label className="label" htmlFor="pr-role"><Shuffle className="inline h-3.5 w-3.5 mr-1" />View as role</label><Select id="pr-role" value={role} onChange={(e) => { actions.setRole(e.target.value as Role); toast.info(`Now viewing as ${e.target.value}`); }}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></div>}
           </Card>
           <Card className="p-5 space-y-5">
             <h2 className="text-[15px] font-semibold">Display preferences</h2>

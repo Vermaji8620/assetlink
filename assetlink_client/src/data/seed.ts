@@ -10,8 +10,6 @@ import type {
 import { postedAccumulated, isDepreciable, onBooks } from "@/lib/depreciation";
 import { addMonthsEnd, parseDate } from "@/utils/format";
 
-export const DEMO_PASSWORD = "AssetLink@2026";
-export const DEMO_EMAIL = "finance@assetlink.app";
 export const GOV_ID = "org-brookfield";
 export const NP_ID = "org-lakeview";
 
@@ -37,7 +35,7 @@ export const organizations: Organization[] = [
 ];
 
 export const users: User[] = [
-  u("usr-sarah", "Sarah", "Mitchell", DEMO_EMAIL, "Finance Director", "Finance", "Finance Director", "2026-12-11T14:58:00Z", [GOV_ID, NP_ID]),
+  u("usr-sarah", "Sarah", "Mitchell", "finance@example.invalid", "Finance Director", "Finance", "Finance Director", "2026-12-11T14:58:00Z", [GOV_ID, NP_ID]),
   u("usr-james", "James", "Anderson", "j.anderson@assetlink.app", "Asset Manager", "Public Works", "Capital Asset Manager", "2026-12-11T13:20:00Z", [GOV_ID]),
   u("usr-emily", "Emily", "Carter", "e.carter@assetlink.app", "Accountant", "Finance", "Senior Fixed Asset Accountant", "2026-12-10T21:42:00Z", [GOV_ID]),
   u("usr-michael", "Michael", "Roberts", "m.roberts@assetlink.app", "Auditor", "External Audit", "Engagement Auditor", "2026-12-09T16:05:00Z", [GOV_ID, NP_ID]),

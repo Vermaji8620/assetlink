@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import type { AppColumnDef } from "@/components/tables/DataTable";
 import { AlertTriangle, Archive, Check, CheckCircle2, ClipboardList, DollarSign, Hourglass, Plus, Send, X } from "@/components/icons";
 import { useApp } from "@/context/AppStore";
@@ -24,6 +25,13 @@ export function DispositionsPage() {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"open" | "completed" | "all">("open");
   const [sel, setSel] = useState<string | null>(null);
+  const recordId = useSearchParams().get("record");
+  const router = useRouter();
+  useEffect(() => { if (recordId) setSel(recordId); }, [recordId]);
+  const closeRecord = () => {
+    setSel(null);
+    if (recordId) router.replace("/dispositions", { scroll: false });
+  };
   const [confirm, setConfirm] = useState<{ to: DispositionStatus; id: string } | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -92,13 +100,13 @@ export function DispositionsPage() {
           empty={<EmptyState icon={<Archive className="h-5 w-5" />} title={tab === "open" ? "No dispositions in progress" : "No dispositions"} body="Start a disposition from an asset’s detail page or with New Disposition." action={can("disposition:request") ? <Button onClick={() => setOpen(true)}>New Disposition</Button> : undefined} />} />
       </Card>
 
-      <Drawer open={!!current} onClose={() => setSel(null)} width="max-w-xl" title={current ? `${current.id} · ${current.assetName}` : ""} description={current && <DispositionBadge status={current.status} />}
+      <Drawer open={!!current} onClose={closeRecord} width="max-w-xl" title={current ? `${current.id} · ${current.assetName}` : ""} description={current && <DispositionBadge status={current.status} />}
         footer={current && (() => {
           const n = nextAction(current);
           return (<>
             {(current.status === "Pending Review" || current.status === "Approved") && can("disposition:approve") && <Button variant="secondary" icon={<X className="h-4 w-4" />} onClick={() => setConfirm({ to: "Rejected", id: current.id })}>Reject</Button>}
             {n && <Button disabled={!n.perm} title={n.perm ? undefined : "Not permitted for your role"} icon={n.to === "Pending Review" ? <Send className="h-4 w-4" /> : <Check className="h-4 w-4" />} onClick={() => setConfirm({ to: n.to, id: current.id })}>{n.label}</Button>}
-            {!n && <Button variant="secondary" onClick={() => setSel(null)}>Close</Button>}
+            {!n && <Button variant="secondary" onClick={closeRecord}>Close</Button>}
           </>);
         })()}>
         {current && (

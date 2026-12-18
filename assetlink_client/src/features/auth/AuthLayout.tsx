@@ -6,8 +6,7 @@ import { ShieldCheck, TrendingDown, Landmark } from "@/components/icons";
 import { Logo } from "@/components/layout/PageHeader";
 import { ThemeMenuButton } from "@/components/ui/ThemeToggle";
 import { AssetSkyline, BlueprintGrid } from "@/components/brand/AssetSkyline";
-import { useStore } from "@/context/AppStore";
-import { GOV_ID } from "@/data/seed";
+import { buildGovData } from "@/data/seed";
 import { latestPosted, totals, valueOverTime } from "@/lib/analytics";
 import { fmtCompact, fmtUSD, monthLabel } from "@/utils/format";
 
@@ -33,17 +32,18 @@ export function AuthSplit({ children, wide }: { children: ReactNode; wide?: bool
   );
 }
 
+const productIllustration = buildGovData();
+
 function ProductPreview() {
-  const { state } = useStore();
-  const d = state.orgs[GOV_ID];
+  const d = productIllustration;
   const asOf = latestPosted(d);
   const t = totals(d.assets, asOf);
   const series = valueOverTime(d.assets, asOf);
-  const max = Math.max(...series.map((x) => x.gross));
+  const max = Math.max(1, ...series.map((x) => x.gross));
   const run = d.runs[d.runs.length - 1];
   const bridge = d.assessments.filter((a) => a.assetId === "AST-2024-002").slice(-1)[0];
   return (
-    <div className="relative z-10 w-full max-w-[560px]" aria-hidden>
+    <div className="relative z-10 w-full max-w-[560px]">
       <div className="mb-8">
         <h2 className="text-[26px] font-semibold leading-tight tracking-[-0.02em] text-ink-900">Capital asset accounting,<br />built for the public sector.</h2>
         <p className="mt-3 text-[14.5px] text-ink-500 max-w-md">One register for every asset, depreciation that reconciles, GASB 34 modified-approach infrastructure, and disclosures ready for your auditors.</p>
@@ -56,9 +56,9 @@ function ProductPreview() {
             <div className="text-[12px] text-ink-500">{d.org.name} · as of {monthLabel(asOf)}</div>
             <div className="text-[14px] font-semibold">Capital Asset Value Over Time</div>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-success-50 border border-success-600/20 px-2 py-0.5 text-[12px] font-medium text-success-700"><span className="h-1.5 w-1.5 rounded-full bg-success-600 animate-pulse" />Live</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-success-50 border border-success-600/20 px-2 py-0.5 text-[12px] font-medium text-success-700"><span className="h-1.5 w-1.5 rounded-full bg-success-600 animate-pulse" />Illustration</span>
         </div>
-        <div className="mt-4 flex h-32 items-end gap-2">
+        <div className="mt-4 flex h-32 items-end gap-2" aria-hidden>
           {series.map((x, i) => (
             <div key={x.period} className="flex-1 flex items-end gap-px h-full">
               <div className="al-grow flex-1 rounded-t-[4px] bg-brand-500" style={{ height: `${(x.gross / max) * 100}%`, animationDelay: `${0.35 + i * 0.05}s` }} />

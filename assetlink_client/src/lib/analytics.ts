@@ -45,7 +45,15 @@ export const openPeriod = (data: OrgData) => addMonthsEnd(latestPosted(data), 1)
 export function availableFiscalYears(data: OrgData) {
   const sm = data.org.fiscalYearStartMonth;
   const cur = fyOf(data.registerAsOf ?? latestPosted(data), sm);
-  return [cur, cur - 1, cur - 2];
+  const years = new Set([cur, cur - 1, cur - 2]);
+  for (const asset of data.assets) {
+    if (asset.status === "Draft") continue;
+    const acquired = fyOf(asset.acquisitionDate, sm);
+    if (acquired <= cur) years.add(acquired);
+    if (asset.disposal) years.add(fyOf(asset.disposal.date, sm));
+  }
+  for (const run of data.runs) years.add(fyOf(run.periodEnd, sm));
+  return [...years].sort((a, b) => b - a);
 }
 
 /** Reporting "as of" date for a fiscal year: FY end or the latest posted period, whichever is earlier. */

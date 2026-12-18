@@ -1,9 +1,9 @@
 import { Router, json } from "express";
-import type { Db } from "mongodb";
+import type { ClientSession, Db } from "mongodb";
 import { uuid } from "./auth-data.ts";
 import { AuthError, digest } from "./auth-security.ts";
 import { conflictingAsset, dateValue, invalidAsset, money, objectValue, textValue } from "./asset-input.ts";
-import { nextRevision, operationKey, publicAsset, records, runWrite, scoped, type DocumentSummary } from "./asset-routes.ts";
+import { nextRevision, operationKey, publicAsset, records, runWrite, scoped, type DocumentSummary, type Workspace } from "./asset-routes.ts";
 
 type GrantFields = ReturnType<typeof grantFields>;
 type History = { date: string; text: string; user: string };
@@ -39,6 +39,10 @@ function grantFields(input: Record<string, unknown>) {
 function history(user: string, text: string, date = new Date().toISOString()): History {
   return { user, text, date };
 }
+function recordGrantActivity(db: Db, scope: Workspace, session: ClientSession, grant: GrantRecord, action: string, description: string) {
+  return db.collection("assetEvents").insertOne({ orgId: scope.org._id, actorId: scope.userId, user: scope.actor,
+    recordType: "Grant", recordId: grant.id, timestamp: grant.updatedAt, action, description }, { session });
+}
 
 grantRouter.get("/grants", scoped(async (db, { org }, _req, res) => {
   const rows = await grants(db).find({ orgId: org._id }).sort({ id: 1 }).toArray();
@@ -70,6 +74,7 @@ grantRouter.post("/grants", json({ limit: "24kb" }), scoped(async (db, scope, re
     const grant: GrantRecord = { ...fields, _id, orgId: scope.org._id, id: "GR-" + year + "-" + String(counter.sequence).padStart(2, "0"),
       fingerprint, updatedAt: entry.date, allocatedCents: 0, restrictions: [], documents: [], history: [entry] };
     await grants(db).insertOne(grant, { session });
+    await recordGrantActivity(db, scope, session, grant, "Created", "Created " + grant.name);
     return grant;
   });
   res.status(201).json(publicGrant(saved));
@@ -88,6 +93,7 @@ grantRouter.patch("/grants/:id", json({ limit: "24kb" }), scoped(async (db, scop
       $push: { history: { $each: [history(scope.actor, "Grant details updated", updatedAt)], $position: 0 } },
     }, { session, returnDocument: "after" });
     if (!changed) throw missingGrant();
+    await recordGrantActivity(db, scope, session, changed, "Updated", "Updated " + changed.name);
     return changed;
   });
   res.json(publicGrant(saved));
@@ -110,6 +116,7 @@ grantRouter.post("/grants/:id/restrictions", json({ limit: "12kb" }), scoped(asy
       restrictions: item, history: { $each: [history(scope.actor, "Added funding restriction", updatedAt)], $position: 0 },
     } }, { session, returnDocument: "after" });
     if (!updated) throw missingGrant();
+    await recordGrantActivity(db, scope, session, updated, "Updated", "Added a funding restriction to " + updated.name);
     return updated;
   });
   res.json(publicGrant(saved));
@@ -142,6 +149,7 @@ function allocation(unlink: boolean) {
         history: { $each: [history(scope.actor, (unlink ? "Removed " : "Associated ") + asset.name)], $position: 0 },
       } }, { session, returnDocument: "after" });
       if (!updated || !changed) throw conflictingAsset("The allocation changed. Try again.");
+      await recordGrantActivity(db, scope, session, changed, "Updated", (unlink ? "Removed " : "Associated ") + asset.name + (unlink ? " from " : " with ") + changed.name);
       return { asset: publicAsset(updated), grant: publicGrant(changed) };
     });
     res.json(result);

@@ -18,6 +18,8 @@ export type Organization = {
   city: string; state: string; country: string; address: string; phone: string; email: string;
   currency: "USD"; fiscalYearStartMonth: number; capitalizationThreshold: number;
   defaultMethod: string; categories: string[]; departments: string[]; logoInitials: string; membershipRevision: number;
+  settingsRevision?: number; logoUrl?: string | null;
+  financialSettingsLocked?: boolean; configurationUseRevision?: number; showcaseMarker?: string;
 };
 export type Session = {
   tokenDigest: string; userId: string; orgId?: string; authVersion: number;
@@ -77,8 +79,18 @@ export async function startSession(db: Db, req: Request, res: Response, account:
   return session;
 }
 
-function publicOrg({ _id, membershipRevision: _revision, ...org }: Organization) {
+export function publicOrg({ _id, membershipRevision: _revision, configurationUseRevision: _usage, showcaseMarker: _marker, ...org }: Organization) {
   return { id: _id, ...org };
+}
+
+export async function lockFinancialSettings(db: Db, expected: Organization, session: ClientSession) {
+  const org = await organizations(db).findOne({ _id: expected._id }, { session });
+  if (!org || org.framework !== expected.framework || org.fiscalYearStartMonth !== expected.fiscalYearStartMonth) {
+    throw new AuthError(409, "SETTINGS_CHANGED", "Accounting settings changed. Refresh and try again.");
+  }
+  if (!org.financialSettingsLocked) {
+    await organizations(db).updateOne({ _id: org._id }, { $set: { financialSettingsLocked: true } }, { session });
+  }
 }
 
 export function publicUser(account: Pick<Account, "_id" | "firstName" | "lastName" | "email" | "lastActive">, member?: Member, orgIds: string[] = []) {

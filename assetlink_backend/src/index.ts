@@ -3,6 +3,7 @@ import express, { type ErrorRequestHandler } from "express";
 import { assetRouter } from "./asset-routes.ts";
 import { financeRouter } from "./finance-routes.ts";
 import { reviewRouter } from "./review-routes.ts";
+import { workspaceRouter } from "./workspace-routes.ts";
 import { documentRouter } from "./document-routes.ts";
 import { grantRouter } from "./grant-routes.ts";
 import { infrastructureRouter } from "./infrastructure-routes.ts";
@@ -38,7 +39,7 @@ app.get("/api/v1/health", async (_request, response) => {
   }
 });
 
-app.use("/api/v1", assetRouter, grantRouter, infrastructureRouter, documentRouter, financeRouter, reviewRouter);
+app.use("/api/v1", assetRouter, grantRouter, infrastructureRouter, documentRouter, financeRouter, reviewRouter, workspaceRouter);
 app.use("/api/v1", express.json({ limit: "16kb" }), authRouter);
 
 app.use("/api/v1", (_request, response) => {

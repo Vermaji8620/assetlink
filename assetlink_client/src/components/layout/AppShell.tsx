@@ -169,7 +169,7 @@ function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
 }
 
 function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: () => void; onHelp: () => void }) {
-  const { data, user, role, fiscalYear, actions, org, state } = useApp();
+  const { data, user, role, fiscalYear, actions, org, can } = useApp();
   const pathname = usePathname();
   const router = useRouter();
   const toast = useToast();
@@ -213,12 +213,12 @@ function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: ()
             <div>
               <div className="flex items-center justify-between px-2.5 py-2">
                 <span className="text-[14px] font-semibold">Notifications</span>
-                <button className="text-[12.5px] font-medium text-brand-600 hover:underline disabled:opacity-40" disabled={!unread} onClick={() => actions.markAllRead()}>Mark all as read</button>
+                <button className="text-[12.5px] font-medium text-brand-600 hover:underline disabled:opacity-40" disabled={!unread} onClick={() => void actions.markAllRead().catch(() => toast.error("Could not mark notifications as read"))}>Mark all as read</button>
               </div>
               <ul className="max-h-[360px] relative overflow-y-auto">
                 {data.notifications.slice(0, 6).map((n) => (
                   <li key={n.id}>
-                    <button className="flex w-full gap-3 rounded-lg px-2.5 py-2.5 text-left hover:bg-canvas" onClick={() => { actions.markRead(n.id); close(); if (n.href) router.push(n.href); }}>
+                    <button className="flex w-full gap-3 rounded-lg px-2.5 py-2.5 text-left hover:bg-canvas" onClick={() => { void actions.markRead(n.id).catch(() => toast.error("Could not mark notification as read")); close(); if (n.href) router.push(n.href); }}>
                       <span className={cn("mt-1.5 h-2 w-2 shrink-0 rounded-full", n.read ? "bg-transparent" : "bg-brand-500")} aria-label={n.read ? "Read" : "Unread"} />
                       <span className="min-w-0">
                         <span className={cn("block text-[13px]", n.read ? "text-ink-700" : "font-semibold text-ink-900")}>{n.title}</span>
@@ -254,14 +254,8 @@ function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: ()
               <div className="my-1 border-t border-line" />
               <MenuItem href="/profile" onClick={close} icon={<UserIcon className="h-4 w-4" />}>Profile</MenuItem>
               <MenuItem href="/notifications" onClick={close} icon={<Bell className="h-4 w-4" />}>Notifications</MenuItem>
-              {!state.live && <MenuItem href="/settings" onClick={close} icon={<Settings className="h-4 w-4" />}>Settings</MenuItem>}
+              {can("settings:manage") && <MenuItem href="/settings" onClick={close} icon={<Settings className="h-4 w-4" />}>Settings</MenuItem>}
               <div className="my-1 border-t border-line" />
-              {!state.live && <>
-              <div className="px-2.5 pt-1 pb-1 text-[12px] font-medium uppercase tracking-wide text-ink-400 flex items-center gap-1.5"><Shuffle className="h-3 w-3" /> View as role</div>
-              {ROLES.map((r) => (
-                <MenuItem key={r} onClick={() => { actions.setRole(r); close(); toast.info(`Now viewing as ${r}`, "Navigation and permissions now reflect this role."); }} icon={<span className="w-4">{r === role && <Check className="h-4 w-4 text-brand-500" />}</span>}>{r}</MenuItem>
-              ))}
-              </>}
               <div className="my-1 border-t border-line" />
               <MenuItem danger onClick={async () => { try { await actions.signOut(); close(); router.push("/sign-in"); } catch (error) { toast.error("Could not sign out", error instanceof Error ? error.message : undefined); } }} icon={<LogOut className="h-4 w-4" />}>Sign out</MenuItem>
             </>
@@ -379,7 +373,6 @@ function HelpModal({ open, onClose }: { open: boolean; onClose: () => void }) {
           ["Run monthly depreciation", "Depreciation → Run Depreciation. The wizard flags missing configuration before posting.", "/depreciation"],
           ["Record an infrastructure condition assessment", "Infrastructure Assets → select an asset → Add Assessment.", "/infrastructure"],
           ["Generate a capital asset disclosure", "Financial Reports → Capital Asset Note Disclosures → Generate → Download PDF.", "/reports?report=capital-note"],
-          ["Preview roles", "Open the account menu (top right) and choose View as role to check role-specific navigation.", "/profile"],
         ].map(([t, b, href]) => (
           <Link key={t} href={href} onClick={onClose} className="flex items-start gap-3 rounded-xl border border-line p-3 hover:border-brand-200 hover:bg-brand-50/40">
             <CircleHelp className="h-4 w-4 mt-0.5 text-brand-500 shrink-0" aria-hidden />

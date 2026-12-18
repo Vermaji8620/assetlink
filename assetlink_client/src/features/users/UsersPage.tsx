@@ -122,21 +122,6 @@ function Users_() {
           empty={<EmptyState icon={<Users className="h-5 w-5" />} title="No users found" body="Adjust your search or invite a teammate." />} />
       </Card>
 
-      {!state.live && <Card>
-        <CardHeader title="Role previews" description="Preview AssetLink as each role to verify navigation and permissions before assigning access." />
-        <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-5">
-          {ROLES.map((r) => (
-            <div key={r} className={`flex flex-col rounded-xl border p-4 ${r === myRole ? "border-brand-400 bg-brand-50/40" : "border-line"}`}>
-              <div className="text-[14px] font-semibold">{r}</div>
-              <p className="mt-1 text-[12.5px] text-ink-500 flex-1">{ROLE_DESCRIPTIONS[r]}</p>
-              <div className="mt-2 text-[12px] text-ink-500">{ROLE_PERMISSIONS[r].length} permissions</div>
-              <Button size="sm" className="mt-3" variant={r === myRole ? "subtle" : "secondary"} icon={r === myRole ? <Check className="h-3.5 w-3.5" /> : <Shuffle className="h-3.5 w-3.5" />} disabled={r === myRole}
-                onClick={() => { actions.setRole(r); toast.info(`Now viewing as ${r}`, "Navigation and actions now reflect this role."); }}>{r === myRole ? "Current role" : "Switch to role"}</Button>
-            </div>
-          ))}
-        </div>
-      </Card>}
-
       <Modal open={!!modal} onClose={() => setModal(null)} title={modal?.mode === "invite" ? "Invite User" : "Edit User"} description={modal?.mode === "invite" ? "They’ll appear as Invited until they accept." : undefined}
         footer={<><Button variant="secondary" onClick={() => setModal(null)}>Cancel</Button><Button loading={isSubmitting} onClick={submit}>{modal?.mode === "invite" ? "Send invitation" : "Save changes"}</Button></>}>
         <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit} noValidate>
@@ -145,7 +130,12 @@ function Users_() {
           <Field label="Last name" htmlFor="u-last" error={errors.lastName?.message} required><Input id="u-last" readOnly={state.live && modal?.mode === "edit"} invalid={!!errors.lastName} {...register("lastName")} /></Field>
           <Field label="Email" htmlFor="u-email" error={errors.email?.message} required className="sm:col-span-2"><Input id="u-email" type="email" readOnly={modal?.mode === "edit"} invalid={!!errors.email} {...register("email")} /></Field>
           <Field label="Role" htmlFor="u-role" required><Select id="u-role" {...register("role")}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
-          <Field label="Department" htmlFor="u-dept" error={errors.department?.message} required><Input id="u-dept" list="u-depts" invalid={!!errors.department} {...register("department")} /><datalist id="u-depts">{["Finance", ...org.departments].map((d) => <option key={d} value={d} />)}</datalist></Field>
+          <Field label="Department" htmlFor="u-dept" error={errors.department?.message} required>
+            <Select id="u-dept" invalid={!!errors.department} {...register("department")}>
+              {modal?.user && !org.departments.includes(modal.user.department) && <option>{modal.user.department}</option>}
+              {org.departments.map(d => <option key={d}>{d}</option>)}
+            </Select>
+          </Field>
           <Field label="Job title" htmlFor="u-title" error={errors.title?.message} required className="sm:col-span-2"><Input id="u-title" invalid={!!errors.title} {...register("title")} /></Field>
         </form>
       </Modal>
