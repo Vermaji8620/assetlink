@@ -1,4 +1,5 @@
 "use client";
 import { Suspense } from "react";
+import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { AssetEditPage } from "@/features/assets/AssetFormPage";
-export default function Page() { return <Suspense fallback={null}><AssetEditPage /></Suspense>; }
+export default function Page() { return <Suspense fallback={<PageSkeleton />}><AssetEditPage /></Suspense>; }

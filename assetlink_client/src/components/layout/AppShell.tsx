@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -22,16 +22,36 @@ import { cn, fmtRelative } from "@/utils/format";
 import type { Role } from "@/types";
 
 const ROLES: Role[] = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant", "Auditor"];
+const SIDEBAR_MIN_WIDTH = 76;
+const SIDEBAR_MAX_WIDTH = 260;
+const SIDEBAR_COLLAPSED_THRESHOLD = 190;
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { state } = useApp();
-  const collapsed = state.sidebarCollapsed;
+  const { state, actions } = useApp();
+  const sidebarWidth = state.sidebarWidth;
+  const collapsed = sidebarWidth <= SIDEBAR_COLLAPSED_THRESHOLD;
+  const resizingSidebar = useRef(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const pathname = usePathname();
 
   useEffect(() => setMobileOpen(false), [pathname]);
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      if (!resizingSidebar.current) return;
+      actions.setSidebarWidth(event.clientX);
+    };
+    const onPointerUp = () => { resizingSidebar.current = false; };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, [actions]);
   useEffect(() => {
     try { document.documentElement.classList.toggle("reduce-motion", localStorage.getItem("assetlink:reduce-motion") === "1"); } catch {}
   }, []);
@@ -44,11 +64,32 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} className="min-h-screen bg-canvas">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:shadow-pop">Skip to content</a>
       {/* Desktop sidebar */}
-      <aside className={cn("fixed inset-y-0 left-0 z-30 hidden lg:flex flex-col border-r border-line bg-surface transition-[width] duration-200", collapsed ? "w-[76px]" : "w-[260px]")}>
-        <Sidebar collapsed={collapsed} onHelp={() => setHelpOpen(true)} />
+      <aside style={{ width: sidebarWidth }} className="fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-line bg-surface lg:flex">
+        <Sidebar collapsed={collapsed} onHelp={() => setHelpOpen(true)} onToggleSidebar={actions.toggleSidebar} />
+        <div
+          role="separator"
+          aria-label="Resize sidebar"
+          aria-orientation="vertical"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={sidebarWidth}
+          aria-valuetext={`${sidebarWidth} pixels`}
+          tabIndex={0}
+          className="absolute inset-y-0 -right-1 z-40 w-2 cursor-col-resize touch-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            resizingSidebar.current = true;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") { event.preventDefault(); actions.setSidebarWidth(sidebarWidth - 16); }
+            if (event.key === "ArrowRight") { event.preventDefault(); actions.setSidebarWidth(sidebarWidth + 16); }
+            if (event.key === "Home") { event.preventDefault(); actions.setSidebarWidth(SIDEBAR_MIN_WIDTH); }
+            if (event.key === "End") { event.preventDefault(); actions.setSidebarWidth(SIDEBAR_MAX_WIDTH); }
+          }}
+        />
       </aside>
       {/* Mobile drawer */}
       {mobileOpen && (
@@ -56,12 +97,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="absolute inset-0 bg-black/45" onClick={() => setMobileOpen(false)} aria-hidden />
           <aside className="absolute inset-y-0 left-0 w-[280px] bg-surface flex flex-col animate-slideUp" aria-label="Navigation">
             <button aria-label="Close navigation" className="absolute right-3 top-4 text-ink-500" onClick={() => setMobileOpen(false)}><X className="h-5 w-5" /></button>
-            <Sidebar collapsed={false} onHelp={() => setHelpOpen(true)} />
+            <Sidebar collapsed={false} onHelp={() => setHelpOpen(true)} onToggleSidebar={actions.toggleSidebar} />
           </aside>
         </div>
       )}
-      <GeometricBackdrop className={cn("left-0 no-print transition-[left] duration-200", collapsed ? "lg:left-[76px]" : "lg:left-[260px]")} />
-      <div className={cn("relative z-[1] transition-[padding] duration-200", collapsed ? "lg:pl-[76px]" : "lg:pl-[260px]")}>
+      <GeometricBackdrop className="left-0 no-print lg:left-[var(--sidebar-width)]" />
+      <div className="relative z-[1] lg:pl-[var(--sidebar-width)]">
         <Header onMenu={() => setMobileOpen(true)} onSearch={() => setSearchOpen(true)} onHelp={() => setHelpOpen(true)} />
         <main id="main" className="mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-8 py-6 lg:py-8"><PageTransition id={pathname}>{children}</PageTransition></main>
       </div>
@@ -71,7 +112,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void }) {
+function Sidebar({ collapsed, onHelp, onToggleSidebar }: { collapsed: boolean; onHelp: () => void; onToggleSidebar: () => void }) {
   const { state, org, user, role, can, actions } = useApp();
   const pathname = usePathname();
   const router = useRouter();
@@ -81,8 +122,11 @@ function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
 
   return (
     <>
-      <div className={cn("flex items-center h-16 px-5 border-b border-line", collapsed && "justify-center px-0")}>
+      <div className={cn("flex items-center h-16 border-b border-line", collapsed ? "justify-center px-0" : "justify-between px-3.5")}>
         <Link href="/dashboard" aria-label="AssetLink home"><Logo compact={collapsed} /></Link>
+        <button onClick={onToggleSidebar} className={cn("hidden lg:grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-500 hover:bg-canvas hover:text-ink-900", collapsed && "absolute left-[58px] top-[14px] z-10 rounded-l-none border border-line bg-surface shadow-sm")} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          {collapsed ? <ChevronsRight className="h-[18px] w-[18px]" /> : <ChevronsLeft className="h-[18px] w-[18px]" />}
+        </button>
       </div>
       <div className={cn("px-3 pt-3", collapsed && "px-2")}>
         <Dropdown align="left" width="w-[236px]" trigger={({ toggle, open }) => (
@@ -149,10 +193,6 @@ function Sidebar({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
       <div className={cn("border-t border-line p-3 space-y-0.5", collapsed && "px-2")}>
         <button onClick={onHelp} className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2 text-[13.5px] font-medium text-ink-700 hover:bg-canvas", collapsed && "justify-center px-0")}>
           <LifeBuoy className="h-[18px] w-[18px] text-ink-400" aria-hidden />{!collapsed ? "Help & Support" : <span className="sr-only">Help & Support</span>}
-        </button>
-        <button onClick={actions.toggleSidebar} className={cn("hidden lg:flex w-full items-center gap-3 rounded-lg px-3 py-2 text-[13.5px] font-medium text-ink-700 hover:bg-canvas", collapsed && "justify-center px-0")}>
-          {collapsed ? <ChevronsRight className="h-[18px] w-[18px] text-ink-400" /> : <ChevronsLeft className="h-[18px] w-[18px] text-ink-400" />}
-          {!collapsed ? "Collapse sidebar" : <span className="sr-only">Expand sidebar</span>}
         </button>
         <Link href="/profile" className={cn("mt-1 flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-canvas", collapsed && "justify-center px-0")}>
           <Avatar name={`${user.firstName} ${user.lastName}`} size="sm" />

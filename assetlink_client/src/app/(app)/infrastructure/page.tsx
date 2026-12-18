@@ -1,4 +1,5 @@
 "use client";
 import { Suspense } from "react";
+import { PageSkeleton } from "@/components/ui/PageSkeleton";
 import { InfrastructurePage } from "@/features/infrastructure/InfrastructurePage";
-export default function Page() { return <Suspense fallback={null}><InfrastructurePage /></Suspense>; }
+export default function Page() { return <Suspense fallback={<PageSkeleton />}><InfrastructurePage /></Suspense>; }

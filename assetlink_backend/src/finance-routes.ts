@@ -145,18 +145,41 @@ financeRouter.post("/depreciation/runs", parse, scoped(async (db, scope, req, re
 const methods = ["Sale", "Retirement", "Donation", "Transfer", "Scrap"] as const;
 type Status = "Draft" | "Pending Review" | "Approved" | "Rejected" | "Completed";
 type Disposition = {
-  _id: string; orgId: string; fingerprint: string; assetId: string; status: Status; reason: string;
+  _id: string; orgId: string; fingerprint: string; reference?: string; assetId: string; status: Status; reason: string;
   method: typeof methods[number]; proposedDate: string; proceeds: number; costs: number;
   grantReviewAcknowledged: boolean; reviewedGrantId?: string; originalStatus: "Active" | "Under Review"; requestedBy: string; createdAt: string;
   history: { date: string; status: Status; user: string; note?: string }[];
   snapshot?: { cost: number; accumulated: number; nbv: number; gainLoss: number };
 };
 const dispositions = (db: Db) => db.collection<Disposition>("dispositions");
+function withDispositionReferences(rows: Disposition[]) {
+  const ordered = [...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id));
+  const sequences = new Map<number, number>();
+  const references = new Map<string, string>();
+  for (const row of ordered) {
+    const year = new Date(row.createdAt).getUTCFullYear();
+    if (row.reference) { references.set(row._id, row.reference); continue; }
+    const sequence = (sequences.get(year) ?? 0) + 1;
+    sequences.set(year, sequence);
+    references.set(row._id, `DISP-${year}-${String(sequence).padStart(3, "0")}`);
+  }
+  return references;
+}
+async function nextDispositionReference(db: Db, orgId: string, year: number, session: ClientSession) {
+  const key = `${orgId}:DISP:${year}`;
+  const counter = await db.collection<{ _id: string; value: number }>("sequenceCounters").findOneAndUpdate(
+    { _id: key }, { $inc: { value: 1 } }, { upsert: true, returnDocument: "after", session },
+  );
+  if (!counter) throw new Error("Could not allocate a disposition reference.");
+  return `DISP-${year}-${String(counter.value).padStart(3, "0")}`;
+}
 function publicDisposition({ _id, orgId, fingerprint, originalStatus, reviewedGrantId, ...record }: Disposition) {
-  return { id: _id, ...record };
+  return { id: _id, ...record, reference: record.reference ?? _id };
 }
 financeRouter.get("/dispositions", scoped(async (db, scope, _req, res) => {
-  res.json((await dispositions(db).find({ orgId: scope.org._id }).sort({ createdAt: -1 }).toArray()).map(publicDisposition));
+  const rows = await dispositions(db).find({ orgId: scope.org._id }).sort({ createdAt: -1 }).toArray();
+  const references = withDispositionReferences(rows);
+  res.json(rows.map(row => ({ ...publicDisposition(row), reference: references.get(row._id) })));
 }));
 financeRouter.post("/dispositions", parse, scoped(async (db, scope, req, res) => {
   authorize(scope, "request");
@@ -182,7 +205,8 @@ financeRouter.post("/dispositions", parse, scoped(async (db, scope, req, res) =>
     if (fields.proposedDate < asset.acquisitionDate || (asset.depreciationEntries?.length && fields.proposedDate < asset.depreciatedThrough)) throw conflictingAsset("Choose a date on or after acquisition and the last depreciation posting.");
     if (status === "Pending Review" && asset.grantId && !fields.grantReviewAcknowledged) throw invalidAsset("Acknowledge the grant conditions before submitting.");
     const date = new Date().toISOString();
-    const row: Disposition = { ...fields, _id, orgId, fingerprint, status, originalStatus: asset.status, createdAt: date,
+    const reference = await nextDispositionReference(db, orgId, new Date(date).getUTCFullYear(), session);
+    const row: Disposition = { ...fields, _id, orgId, fingerprint, reference, status, originalStatus: asset.status, createdAt: date,
       ...(fields.grantReviewAcknowledged && asset.grantId ? { reviewedGrantId: asset.grantId } : {}),
       requestedBy: scope.actor, history: [{ date, status, user: scope.actor }] };
     const updated = await records(db).findOneAndUpdate({ _id: asset._id }, { $set: { status: "Pending Disposition", updatedAt: nextRevision(asset.updatedAt) } }, { session, returnDocument: "after" });
@@ -205,6 +229,7 @@ financeRouter.patch("/dispositions/:id", parse, scoped(async (db, scope, req, re
     let asset = await records(db).findOne({ orgId: row.orgId, id: row.assetId }, { session });
     if (!asset) throw notFound();
     if (row.status === status) return { disposition: publicDisposition(row), asset: publicAsset(asset) };
+    if (row.status === "Rejected" || row.status === "Completed") throw conflictingAsset("A rejected or completed disposition is final and cannot be changed.");
     const expected = status === "Pending Review" ? "Draft" : status === "Completed" ? "Approved" : "Pending Review";
     const canRejectApproved = status === "Rejected" && row.status === "Approved";
     if ((row.status !== expected && !canRejectApproved) || asset.status !== "Pending Disposition") throw conflictingAsset("This disposition cannot make that transition.");
