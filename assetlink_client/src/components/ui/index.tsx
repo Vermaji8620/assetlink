@@ -242,19 +242,19 @@ export function Modal({ open, onClose, title, description, children, footer, siz
   if (!open) return null;
   const w = { sm: "max-w-md", md: "max-w-xl", lg: "max-w-3xl", xl: "max-w-5xl" }[size];
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-6">
       <div className="absolute inset-0 bg-black/45 animate-fadeIn" onClick={onClose} aria-hidden />
       <div ref={ref} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} tabIndex={-1}
-        className={cn("relative w-full bg-surface rounded-t-2xl sm:rounded-2xl shadow-pop animate-slideUp flex flex-col max-h-[92vh]", w)}>
-        <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-line">
-          <div>
+        className={cn("relative w-full min-w-0 bg-surface rounded-2xl shadow-pop animate-slideUp flex flex-col max-h-[calc(100dvh-1rem)] sm:max-h-[92dvh]", w)}>
+        <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-line sm:gap-4 sm:px-6 sm:pt-5 sm:pb-4">
+          <div className="min-w-0 break-words">
             <h2 className="text-[17px] font-semibold">{title}</h2>
             {description && <p className="text-[13.5px] text-ink-500 mt-1">{description}</p>}
           </div>
           <IconButton label="Close dialog" onClick={onClose} data-close className="-mr-2 -mt-1"><X className="h-4 w-4" /></IconButton>
         </div>
-        <div className="px-6 py-5 relative overflow-y-auto">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 px-6 py-4 border-t border-line bg-canvas/50 rounded-b-2xl">{footer}</div>}
+        <div className="min-h-0 px-4 py-4 relative overflow-y-auto sm:px-6 sm:py-5">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 px-4 py-3 border-t border-line bg-canvas/50 rounded-b-2xl sm:px-6 sm:py-4">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -270,16 +270,16 @@ export function Drawer({ open, onClose, title, description, children, footer, wi
     <div className="fixed inset-0 z-50">
       <div className="absolute inset-0 bg-black/40 animate-fadeIn" onClick={onClose} aria-hidden />
       <div ref={ref} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} tabIndex={-1}
-        className={cn("absolute right-0 top-0 h-full w-full bg-surface shadow-pop animate-slideIn flex flex-col", width)}>
-        <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-line">
+        className={cn("absolute right-0 top-0 h-[100dvh] w-full max-w-full bg-surface shadow-pop animate-slideIn flex flex-col", width)}>
+        <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3 border-b border-line sm:gap-4 sm:px-6 sm:pt-5 sm:pb-4">
           <div className="min-w-0">
             <h2 className="text-[17px] font-semibold">{title}</h2>
             {description && <div className="text-[13.5px] text-ink-500 mt-1">{description}</div>}
           </div>
           <IconButton label="Close panel" onClick={onClose} data-close className="-mr-2"><X className="h-4 w-4" /></IconButton>
         </div>
-        <div className="flex-1 relative overflow-y-auto px-6 py-5">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 px-6 py-4 border-t border-line">{footer}</div>}
+        <div className="min-h-0 flex-1 relative overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 px-4 py-3 border-t border-line sm:px-6 sm:py-4">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -311,7 +311,7 @@ export function Dropdown({ trigger, children, align = "right", width = "w-56" }:
     <div ref={ref} className="relative">
       {trigger({ open, toggle: () => setOpen((o) => !o) })}
       {open && (
-        <div role="menu" className={cn("absolute z-40 mt-2 rounded-xl border border-line bg-surface p-1.5 shadow-pop animate-slideUp", width, align === "right" ? "right-0" : "left-0")}>
+        <div role="menu" className={cn("absolute z-40 mt-2 max-h-[min(70dvh,32rem)] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-pop animate-slideUp", width, align === "right" ? "right-0" : "left-0")}>
           {children(() => setOpen(false))}
         </div>
       )}
