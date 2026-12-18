@@ -13,6 +13,7 @@ import { commitCsv, fetchRegister, type CsvAssetRow } from "@/services/assetApi"
 import { downloadWorkspaceDocument, loadWorkspaceRecords, uploadDocument, type RecordChanges } from "@/services/workspaceRecordsApi";
 import { AccountApiError, accountApi, type AccountWorkspace } from "@/services/accountApi";
 import { addMonthsEnd, fmtUSD, monthLabel, nowISO, parseDate, todayISO } from "@/utils/format";
+import { WorkspaceLoadingSkeleton } from "@/components/ui/PageSkeleton";
 
 const STORAGE_KEY = "assetlink:v1";
 const TAB_KEY = "assetlink:tab";
@@ -28,6 +29,7 @@ export interface AppState {
   fiscalYear: Record<string, number>;
   notificationPrefs: NotificationPrefs;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   pendingUserId?: string; // signup awaiting verification/onboarding
   pendingOrgName?: string;
 }
@@ -41,6 +43,7 @@ function initialState(): AppState {
     fiscalYear: {},
     notificationPrefs: { depreciation: true, compliance: true, grants: true, reports: true, email: false },
     sidebarCollapsed: false,
+    sidebarWidth: 260,
   };
 }
 
@@ -52,6 +55,7 @@ function loadState(): AppState {
     if (previous.version !== VERSION && previous.version !== 4) return initialState();
     return {
       ...initialState(), fiscalYear: previous.fiscalYear ?? {}, sidebarCollapsed: previous.sidebarCollapsed ?? false,
+      sidebarWidth: Number.isFinite(previous.sidebarWidth) ? Math.min(260, Math.max(76, previous.sidebarWidth!)) : previous.sidebarCollapsed ? 76 : 260,
     };
   } catch {
     return initialState();
@@ -296,7 +300,14 @@ function createActions(set: SetState, get: () => AppState) {
       set((s) => (s.session ? { ...s, fiscalYear: { ...s.fiscalYear, [s.session.orgId]: fy } } : s));
     },
     toggleSidebar() {
-      set((s) => ({ ...s, sidebarCollapsed: !s.sidebarCollapsed }));
+      set((s) => {
+        const sidebarCollapsed = !s.sidebarCollapsed;
+        return { ...s, sidebarCollapsed, sidebarWidth: sidebarCollapsed ? 76 : 260 };
+      });
+    },
+    setSidebarWidth(width: number) {
+      const sidebarWidth = Math.min(260, Math.max(76, Math.round(width)));
+      set((s) => ({ ...s, sidebarWidth, sidebarCollapsed: sidebarWidth <= 190 }));
     },
     async updateOrg(patch: Partial<Organization>, label = "Updated organization settings") {
       if (get().live) {
@@ -775,14 +786,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   const fiscalYearPreference = state?.fiscalYear;
   const sidebarPreference = state?.sidebarCollapsed;
+  const sidebarWidthPreference = state?.sidebarWidth;
   useEffect(() => {
-    if (!fiscalYearPreference || sidebarPreference === undefined) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        version: VERSION, fiscalYear: fiscalYearPreference, sidebarCollapsed: sidebarPreference,
-      }));
-    } catch {}
-  }, [fiscalYearPreference, sidebarPreference]);
+    if (!fiscalYearPreference || sidebarPreference === undefined || sidebarWidthPreference === undefined) return;
+    const timeout = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          version: VERSION, fiscalYear: fiscalYearPreference, sidebarCollapsed: sidebarPreference, sidebarWidth: sidebarWidthPreference,
+        }));
+      } catch {}
+    }, 150);
+    return () => window.clearTimeout(timeout);
+  }, [fiscalYearPreference, sidebarPreference, sidebarWidthPreference]);
 
   // Apply updates synchronously to the ref so sequential actions always read fresh state.
   const set = useCallback<SetState>((fn) => {
@@ -854,14 +869,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
     return () => controller.abort();
   }, [actions, needsRegister, orgId, retry]);
-  if (needsRegister) return (
+  if (needsRegister) return registerError ? (
     <main className="mx-auto max-w-lg p-8" aria-live="polite">
-      {registerError ? <>
         <p>{registerError}</p>
         <button type="button" className="mt-4 font-medium text-brand-600" onClick={() => setRetry(attempt => attempt + 1)}>Retry loading workspace</button>
-      </> : <p>Loading the asset register…</p>}
     </main>
-  );
+  ) : <WorkspaceLoadingSkeleton />;
   if (!value) return null;
   return <AppContext.Provider key={JSON.stringify([value.user.id, value.org.id, value.role])} value={value}>{children}</AppContext.Provider>;
 }
