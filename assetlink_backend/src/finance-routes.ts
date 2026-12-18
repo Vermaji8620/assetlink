@@ -205,6 +205,7 @@ financeRouter.patch("/dispositions/:id", parse, scoped(async (db, scope, req, re
     let asset = await records(db).findOne({ orgId: row.orgId, id: row.assetId }, { session });
     if (!asset) throw notFound();
     if (row.status === status) return { disposition: publicDisposition(row), asset: publicAsset(asset) };
+    if (row.status === "Rejected" || row.status === "Completed") throw conflictingAsset("A rejected or completed disposition is final and cannot be changed.");
     const expected = status === "Pending Review" ? "Draft" : status === "Completed" ? "Approved" : "Pending Review";
     const canRejectApproved = status === "Rejected" && row.status === "Approved";
     if ((row.status !== expected && !canRejectApproved) || asset.status !== "Pending Disposition") throw conflictingAsset("This disposition cannot make that transition.");

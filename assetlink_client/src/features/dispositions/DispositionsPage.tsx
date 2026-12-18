@@ -23,7 +23,7 @@ export function DispositionsPage() {
   const { data, can, actions } = useApp();
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"open" | "completed" | "all">("open");
+  const [tab, setTab] = useState<"open" | "completed" | "rejected" | "all">("open");
   const [sel, setSel] = useState<string | null>(null);
   const recordId = useSearchParams().get("record");
   const router = useRouter();
@@ -42,7 +42,7 @@ export function DispositionsPage() {
     const nbv = d.snapshot?.nbv ?? (a ? grossCost(a) - postedAccumulated(a, d.proposedDate) : 0);
     return { ...d, assetName: a?.name ?? d.assetId, nbv, gl: d.snapshot?.gainLoss ?? d.proceeds - d.costs - nbv, grantId: a?.grantId };
   }), [data.dispositions, data.assets]);
-  const shown = rows.filter((d) => tab === "all" || (tab === "open" ? !["Completed", "Rejected"].includes(d.status) : d.status === "Completed" || d.status === "Rejected"));
+  const shown = rows.filter((d) => tab === "all" || (tab === "open" ? !["Completed", "Rejected"].includes(d.status) : tab === "completed" ? d.status === "Completed" : d.status === "Rejected"));
   const current = rows.find((d) => d.id === sel);
   const asset = current ? data.assets.find((a) => a.id === current.assetId) : undefined;
   const grant = asset?.grantId ? data.grants.find((g) => g.id === asset.grantId) : undefined;
@@ -85,7 +85,8 @@ export function DispositionsPage() {
         actions={can("disposition:request") ? <Button icon={<Plus className="h-4 w-4" />} onClick={() => setOpen(true)}>New Disposition</Button> : undefined} />
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <StatCard label="Pending Dispositions" value={rows.filter((d) => d.status === "Draft" || d.status === "Pending Review").length} sub="Draft or awaiting review" icon={<Hourglass className="h-4 w-4" />} tone="amber" />
-        <StatCard label="Completed Dispositions" value={rows.filter((d) => d.status === "Completed").length} sub="Recorded in the historical register" icon={<CheckCircle2 className="h-4 w-4" />} tone="green" />
+        <StatCard label="Successfully Completed" value={rows.filter((d) => d.status === "Completed").length} sub="Recorded in the historical register" icon={<CheckCircle2 className="h-4 w-4" />} tone="green" />
+        <StatCard label="Rejected Requests" value={rows.filter((d) => d.status === "Rejected").length} sub="Not completed; asset returned to prior status" icon={<X className="h-4 w-4" />} tone="amber" />
         <StatCard label="Assets Under Review" value={data.assets.filter((a) => a.status === "Pending Disposition").length} sub="Status: pending disposition" icon={<ClipboardList className="h-4 w-4" />} />
         <StatCard label="Recorded Disposal Proceeds" value={fmtUSD(rows.filter((d) => d.status === "Completed").reduce((s, d) => s + d.proceeds, 0))} sub="Completed dispositions" icon={<DollarSign className="h-4 w-4" />} tone="sky" />
       </div>
@@ -95,7 +96,7 @@ export function DispositionsPage() {
         <span className="ml-2">Methods: Sale · Retirement · Donation · Transfer · Scrap</span>
       </div>
       <Card>
-        <Tabs className="px-4" value={tab} onChange={setTab} tabs={[{ value: "open", label: "In Progress", count: rows.filter((d) => !["Completed", "Rejected"].includes(d.status)).length }, { value: "completed", label: "Completed", count: rows.filter((d) => ["Completed", "Rejected"].includes(d.status)).length }, { value: "all", label: "All", count: rows.length }]} />
+        <Tabs className="px-4" value={tab} onChange={setTab} tabs={[{ value: "open", label: "In Progress", count: rows.filter((d) => !["Completed", "Rejected"].includes(d.status)).length }, { value: "completed", label: "Completed", count: rows.filter((d) => d.status === "Completed").length }, { value: "rejected", label: "Rejected", count: rows.filter((d) => d.status === "Rejected").length }, { value: "all", label: "All", count: rows.length }]} />
         <DataTable data={shown} columns={columns} getRowId={(d) => d.id} resetKey={tab} onRowClick={(d) => setSel(d.id)} caption="Asset dispositions" initialSort={[{ id: "proposedDate", desc: true }]}
           empty={<EmptyState icon={<Archive className="h-5 w-5" />} title={tab === "open" ? "No dispositions in progress" : "No dispositions"} body="Start a disposition from an asset’s detail page or with New Disposition." action={can("disposition:request") ? <Button onClick={() => setOpen(true)}>New Disposition</Button> : undefined} />} />
       </Card>
@@ -111,6 +112,7 @@ export function DispositionsPage() {
         })()}>
         {current && (
           <div className="space-y-6">
+            {current.status === "Rejected" && <Alert tone="red" title="Request rejected">This request was not completed. The asset has been returned to its prior status.</Alert>}
             <ol className="flex items-center gap-1.5" aria-label="Disposition workflow">
               {FLOW.map((s) => {
                 const idx = FLOW.indexOf(current.status as DispositionStatus);

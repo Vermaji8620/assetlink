@@ -33,7 +33,18 @@ infrastructureRouter.get("/infrastructure/assessments", scoped(async (db, { org 
     assessments(db).find({ orgId: org._id }).sort({ date: 1, recordedAt: 1, _id: 1 }).toArray(),
     issues(db).find({ orgId: org._id }).toArray(),
   ]);
-  res.json({ assessments: rows.map(publicAssessment), compliance: compliance.map(publicIssue) });
+  const latestByAsset = new Map<string, Assessment>();
+  for (const assessment of rows) latestByAsset.set(assessment.assetId, assessment);
+  const assetsById = new Map((await records(db).find({ orgId: org._id, category: "Infrastructure" }).toArray()).map(asset => [asset.id, asset]));
+  const reconciled = compliance.map(issue => {
+    if (!issue.title.includes("below the established target")) return issue;
+    const latest = latestByAsset.get(issue.assetId);
+    const target = assetsById.get(issue.assetId)?.targetCondition;
+    if (!latest || !target || latest.score < target) return issue;
+    if (issue.status === "Reviewed" && issue.detail.includes("meets or exceeds")) return issue;
+    return { ...issue, status: "Reviewed" as const, detail: `Latest score ${latest.score} meets or exceeds the target of ${target}. The prior below-target condition is resolved.` };
+  });
+  res.json({ assessments: rows.map(publicAssessment), compliance: reconciled.map(publicIssue) });
 }));
 
 infrastructureRouter.post("/infrastructure/:id/assessments", json({ limit: "16kb" }), scoped(async (db, scope, req, res) => {
@@ -79,14 +90,23 @@ infrastructureRouter.post("/infrastructure/:id/assessments", json({ limit: "16kb
         detail: "Latest score " + latest.score + " is below the target of " + asset.targetCondition + ".",
       }, $setOnInsert: { notes: [] } }, { session, upsert: true });
     } else if (latest._id === _id) {
-      await issues(db).updateOne({ _id: issueId, orgId }, { $set: { status: "Reviewed", updatedAt: issueRevision } }, { session });
+      // Resolve only the below-target item when the current assessment meets the target.
+      await issues(db).updateOne({ _id: issueId, orgId }, { $set: {
+        status: "Reviewed", updatedAt: issueRevision,
+        detail: `Latest score ${latest.score} meets or exceeds the target of ${asset.targetCondition ?? "—"}. The prior below-target condition is resolved.`,
+      } }, { session });
     }
     await db.collection("assetEvents").insertOne({ orgId, actorId: scope.userId, user: scope.actor,
       timestamp: recordedAt, action: "Created", recordType: "Assessment", recordId: _id,
       department: asset.department, description: "Recorded condition assessment for " + asset.name + " (score " + score + ")",
       ...(latest._id === _id && asset.targetCondition && score < asset.targetCondition ? { notificationKind: "below-target", notificationRecordId: issueId } : {}),
     }, { session });
-    return { asset: publicAsset(updated), assessment: publicAssessment(row), issue: publicIssue(await issues(db).findOne({ _id: issueId }, { session })) };
+    const currentIssues = await issues(db).find({ orgId, assetId }, { session }).toArray();
+    const reconciledIssues = currentIssues.map(issue => {
+      if (!issue.title.includes("below the established target") || !asset.targetCondition || latest.score < asset.targetCondition || (issue.status === "Reviewed" && issue.detail.includes("meets or exceeds"))) return issue;
+      return { ...issue, status: "Reviewed" as const, detail: `Latest score ${latest.score} meets or exceeds the target of ${asset.targetCondition}. The prior below-target condition is resolved.` };
+    });
+    return { asset: publicAsset(updated), assessment: publicAssessment(row), issue: publicIssue(reconciledIssues.find(issue => issue._id === issueId) ?? null), compliance: reconciledIssues.map(publicIssue).filter((issue): issue is NonNullable<typeof issue> => !!issue) };
   });
   res.status(201).json(result);
 }, "assessment"));

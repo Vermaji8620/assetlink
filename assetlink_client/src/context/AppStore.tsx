@@ -199,7 +199,7 @@ function createActions(set: SetState, get: () => AppState) {
   function applyRecordChanges(active: Session, changes: RecordChanges) {
     if (get().session?.orgId !== active.orgId || get().session?.userId !== active.userId) return;
     if (changes.asset) updateRegister(active, [changes.asset]);
-    if (!changes.grant && !changes.assessment && !changes.issue && !changes.disposition) return;
+    if (!changes.grant && !changes.assessment && !changes.issue && !changes.disposition && !changes.compliance?.length) return;
     set((state) => {
       const data = state.orgs[active.orgId];
       const replace = <T extends { id: string }>(items: T[], updated?: T) => updated
@@ -211,7 +211,7 @@ function createActions(set: SetState, get: () => AppState) {
       const grant = previousGrant?.updatedAt && changes.grant?.updatedAt && previousGrant.updatedAt > changes.grant.updatedAt ? undefined : changes.grant;
       return { ...state, orgs: { ...state.orgs, [active.orgId]: {
         ...data, grants: replace(data.grants, grant), assessments: replace(data.assessments, changes.assessment),
-        compliance: replace(data.compliance, issue), dispositions: replace(data.dispositions, changes.disposition),
+        compliance: changes.compliance ? changes.compliance.reduce((items, item) => replace(items, item), replace(data.compliance, issue)) : replace(data.compliance, issue), dispositions: replace(data.dispositions, changes.disposition),
       } } };
     });
   }
@@ -485,8 +485,16 @@ function createActions(set: SetState, get: () => AppState) {
         let next: OrgData = { ...d, assessments: [...d.assessments, rec] };
         next = setAsset(next, a.id, (x) => ({ ...x, condition: rating }));
         next = audit(next, { action: "Created", recordType: "Assessment", recordId: rec.id, department: a.department, description: `Recorded condition assessment for ${a.name} (score ${ca.score})`, changes: [{ field: "Condition Score", from: String(d.assessments.filter((x) => x.assetId === a.id).slice(-1)[0]?.score ?? "—"), to: String(ca.score) }] });
-        // Close overdue-assessment items for this asset
-        next = { ...next, compliance: next.compliance.map((c) => (c.assetId === a.id && c.category === "Infrastructure condition assessments" && c.title.includes("past its review date") ? { ...c, status: "Reviewed", notes: [...c.notes, { date: nowISO(), user: actor(), text: `New assessment recorded ${ca.date}.` }] } : c)) };
+        // Resolve stale condition issues when a new assessment is current and meets the target.
+        next = { ...next, compliance: next.compliance.map((c) => {
+          if (c.assetId !== a.id || c.category !== "Infrastructure condition assessments") return c;
+          const overdue = c.title.includes("past its review date");
+          const belowTarget = c.title.includes("below established target");
+          const resolves = (overdue && c.status !== "Reviewed") || (belowTarget && a.targetCondition != null && ca.score >= a.targetCondition && c.status !== "Reviewed");
+          if (resolves && c.status !== "Reviewed") return { ...c, status: "Reviewed", detail: belowTarget ? `Latest score ${ca.score} meets or exceeds the target of ${a.targetCondition ?? "—"}. The prior below-target condition is resolved.` : c.detail, notes: [...c.notes, { date: nowISO(), user: actor(), text: `New assessment recorded ${ca.date}${belowTarget ? ` with score ${ca.score}, meeting the target of ${a.targetCondition ?? "—"}` : ""}.` }] };
+          if (belowTarget && a.targetCondition && ca.score < a.targetCondition) return { ...c, status: "Requires Attention", detail: `Latest score ${ca.score} is below the established target of ${a.targetCondition}.` };
+          return c;
+        }) };
         if (a.targetCondition && ca.score < a.targetCondition) {
           next = {
             ...next,
@@ -573,7 +581,7 @@ function createActions(set: SetState, get: () => AppState) {
     async createDisposition(input: Omit<Disposition, "id" | "createdAt" | "history" | "requestedBy">, operationId?: string) {
       if (get().live) {
         const result = await writeRecords("/dispositions", { ...input, operationId });
-        return result.disposition!.id;
+        return result.disposition!.reference ?? result.disposition!.id;
       }
       const id = `DSP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
       mutateOrg((d) => {
@@ -594,6 +602,7 @@ function createActions(set: SetState, get: () => AppState) {
       }
       mutateOrg((d) => {
         const disp = d.dispositions.find((x) => x.id === id)!;
+        if (!disp || disp.status === "Rejected" || disp.status === "Completed") throw new Error("A rejected or completed disposition is final and cannot be changed.");
         const a = d.assets.find((x) => x.id === disp.assetId)!;
         let updated: Disposition = { ...disp, status: to, history: [...disp.history, { date: nowISO(), status: to, user: actor(), note }] };
         let next = d;
@@ -605,7 +614,7 @@ function createActions(set: SetState, get: () => AppState) {
           updated = { ...updated, snapshot: { cost, accumulated: acc, nbv, gainLoss: disp.proceeds - disp.costs - nbv } };
           next = setAsset(next, a.id, (x) => ({ ...x, status: "Disposed", disposal: { date, method: disp.method, proceeds: disp.proceeds, costs: disp.costs } }));
         } else if (to === "Rejected") {
-          next = setAsset(next, a.id, (x) => ({ ...x, status: "Active" }));
+          next = setAsset(next, a.id, (x) => ({ ...x, status: disp.originalStatus ?? "Active" }));
         }
         next = { ...next, dispositions: next.dispositions.map((x) => (x.id === id ? updated : x)) };
         next = { ...next, compliance: next.compliance.map((c) => (c.assetId === a.id && c.title.startsWith("Asset disposal awaiting") && (to === "Approved" || to === "Completed" || to === "Rejected") ? { ...c, status: "Reviewed", notes: [...c.notes, { date: nowISO(), user: actor(), text: `Disposition ${to.toLowerCase()}.` }] } : c)) };

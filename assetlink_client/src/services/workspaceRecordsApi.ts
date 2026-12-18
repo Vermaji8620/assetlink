@@ -16,6 +16,7 @@ export interface RecordChanges {
   grant?: Grant;
   assessment?: ConditionAssessment;
   issue?: ComplianceItem;
+  compliance?: ComplianceItem[];
   disposition?: Disposition;
 }
 
