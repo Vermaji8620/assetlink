@@ -5,6 +5,20 @@ import { animate, motion, MotionConfig, useInView, useReducedMotion } from "moti
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
 
+export function useReduceAppMotion() {
+  const system = useReducedMotion();
+  const [app, setApp] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => setApp(root.classList.contains("reduce-motion"));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
+  return Boolean(system || app);
+}
+
 /** Global motion defaults; honors the OS "reduce motion" preference. */
 export function MotionProvider({ children }: { children: ReactNode }) {
   return <MotionConfig reducedMotion="user" transition={{ duration: 0.35, ease: EASE }}>{children}</MotionConfig>;
@@ -41,16 +55,17 @@ export function Reveal({ children, className, y = 14 }: { children: ReactNode; c
 export function AnimatedNumber({ value, format, duration = 1.1 }: { value: number; format: (n: number) => string; duration?: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref, { once: true });
-  const reduce = useReducedMotion();
+  const reduce = useReduceAppMotion();
   const from = useRef(0);
   const [display, setDisplay] = useState(() => format(reduce ? value : 0));
   useEffect(() => {
-    if (!inView) return;
     if (reduce) { setDisplay(format(value)); from.current = value; return; }
-    const controls = animate(from.current, value, { duration, ease: EASE, onUpdate: (n) => setDisplay(format(n)) });
-    from.current = value;
+    if (!inView) return;
+    const controls = animate(from.current, value, {
+      duration, ease: EASE, onUpdate: (n) => { from.current = n; setDisplay(format(n)); },
+    });
     return () => controls.stop();
-  }, [value, inView, reduce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [value, inView, reduce, duration]); // eslint-disable-line react-hooks/exhaustive-deps
   return <span ref={ref} className="tabular">{display}</span>;
 }
 
