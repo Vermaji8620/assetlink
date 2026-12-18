@@ -5,6 +5,10 @@ import { AuthError, digest, newToken, readCookie, setCookie } from "./auth-secur
 
 export const ROLES = ["Organization Administrator", "Finance Director", "Asset Manager", "Accountant", "Auditor"] as const;
 export type Role = typeof ROLES[number];
+export function canManageMemberRole(actor: Role, target: Role) {
+  return actor === "Organization Administrator" || (actor === "Finance Director"
+    && (target === "Asset Manager" || target === "Accountant" || target === "Auditor"));
+}
 export type Account = {
   _id: string; email: string; firstName: string; lastName: string; passwordHash: string;
   verified: boolean; authVersion: number; pendingOrgName?: string; lastActive: string;

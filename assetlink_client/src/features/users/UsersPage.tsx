@@ -12,7 +12,7 @@ import { Alert, Avatar, Badge, Button, Card, CardHeader, ConfirmDialog, Dropdown
 import { DataTable } from "@/components/tables/DataTable";
 import { useToast } from "@/components/feedback";
 import { RequirePermission } from "@/features/system/SystemPages";
-import { ROLE_DESCRIPTIONS, ROLE_PERMISSIONS } from "@/lib/permissions";
+import { canManageMemberRole } from "@/lib/permissions";
 import { request } from "@/services/mockApi";
 import { fmtRelative } from "@/utils/format";
 import type { Role, User } from "@/types";
@@ -29,7 +29,8 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export function UsersPage() {
-  return <RequirePermission perm="users:manage"><Users_ /></RequirePermission>;
+  const { org, user, role } = useApp();
+  return <RequirePermission perm="users:manage"><Users_ key={JSON.stringify([org.id, user.id, role])} /></RequirePermission>;
 }
 
 function Users_() {
@@ -44,15 +45,22 @@ function Users_() {
   const [previewInvite, setPreviewInvite] = useState<{ url: string; orgId: string } | null>(null);
   const previewInviteUrl = previewInvite?.orgId === org.id ? previewInvite.url : undefined;
   const users = state.users.filter((u) => u.orgIds.includes(org.id));
+  const activeAdministrators = users.filter(u => u.role === "Organization Administrator" && u.status === "Active").length;
+  const isLastAdministrator = (u: User) => u.role === "Organization Administrator" && u.status === "Active" && activeAdministrators === 1;
+  const assignableRoles = ROLES.filter(role => canManageMemberRole(myRole, role));
   const shown = users.filter((u) => (!q || `${u.firstName} ${u.lastName} ${u.email}`.toLowerCase().includes(q.toLowerCase())) && (!roleF || u.role === roleF) && (!statusF || u.status === statusF));
   const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema) });
 
   const open = (mode: "invite" | "edit", u?: User) => {
+    if (u && !canManageMemberRole(myRole, u.role)) return;
     setFormErr(null);
     reset(u ? { firstName: u.firstName, lastName: u.lastName, email: u.email, role: u.role, department: u.department, title: u.title } : { firstName: "", lastName: "", email: "", role: "Accountant", department: org.departments[0] ?? "Finance", title: "" });
     setModal({ mode, user: u });
   };
   const submit = handleSubmit(async (v) => {
+    if (!assignableRoles.includes(v.role) || (modal?.user && !canManageMemberRole(myRole, modal.user.role))) {
+      return setFormErr("You cannot manage this member or assign that role.");
+    }
     if (modal?.mode === "invite") {
       const res = await request(() => actions.inviteUser(v));
       if (!res.ok) return setFormErr(res.error ?? "Unable to invite user.");
@@ -69,11 +77,12 @@ function Users_() {
   const columns = useMemo<AppColumnDef<User>[]>(() => [
     { id: "name", accessorFn: (u) => `${u.firstName} ${u.lastName}`, header: "Name", cell: (c) => <div className="flex items-center gap-3"><Avatar name={c.getValue() as string} size="sm" /><div><div className="font-medium text-ink-900">{c.getValue() as string}{c.row.original.id === me.id && <span className="ml-1.5 text-[12px] text-ink-500">(you)</span>}</div><div className="text-[12px] text-ink-500">{c.row.original.title}</div></div></div> },
     { accessorKey: "email", header: "Email" },
-    { accessorKey: "role", header: "Role", cell: (c) => (
+    { accessorKey: "role", header: "Role", cell: (c) => !canManageMemberRole(myRole, c.row.original.role) || isLastAdministrator(c.row.original)
+      ? <span>{c.row.original.role}</span> : (
       <div onClick={(e) => e.stopPropagation()}>
         <Select aria-label={`Change role for ${c.row.original.firstName} ${c.row.original.lastName}`} className="h-8 text-[13px] min-w-[200px]" value={c.row.original.role}
           onChange={async (e) => { const role = e.target.value as Role; try { await actions.updateUser(c.row.original.id, { role }); toast.success("Role updated", `${c.row.original.firstName} ${c.row.original.lastName} is now ${e.target.value}.`); } catch (error) { toast.error("Could not update role", error instanceof Error ? error.message : undefined); } }}>
-          {ROLES.map((r) => <option key={r}>{r}</option>)}
+          {assignableRoles.map((r) => <option key={r}>{r}</option>)}
         </Select>
       </div>
     ) },
@@ -82,6 +91,7 @@ function Users_() {
     { accessorKey: "lastActive", header: "Last Active", cell: (c) => (c.row.original.status === "Invited" ? <span className="text-ink-500">Invitation pending</span> : fmtRelative(c.getValue() as string)) },
     { id: "actions", header: () => <span className="sr-only">Actions</span>, enableSorting: false, cell: (c) => {
       const u = c.row.original;
+      if (!canManageMemberRole(myRole, u.role)) return null;
       return (
         <div className="flex justify-end">
           <Dropdown width="w-52" trigger={({ toggle: t }) => <button onClick={t} aria-label={`Actions for ${u.firstName} ${u.lastName}`} className="grid h-8 w-8 place-items-center rounded-full text-ink-400 hover:bg-canvas hover:text-ink-900"><MoreHorizontal className="h-4 w-4" /></button>}>
@@ -100,14 +110,14 @@ function Users_() {
                     }
                   }}>Resend invitation</MenuItem>
                   : <MenuItem icon={<UserCheck className="h-4 w-4" />} onClick={async () => { close(); await actions.updateUser(u.id, { status: "Active", lastActive: new Date().toISOString() }); toast.success("Invitation marked as accepted"); }}>Mark as accepted</MenuItem>)}
-                {u.id !== me.id && u.status !== "Invited" && <MenuItem danger={u.status === "Active"} icon={u.status === "Active" ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />} onClick={() => { close(); setToggle(u); }}>{u.status === "Active" ? "Deactivate" : "Activate"}</MenuItem>}
+                {!isLastAdministrator(u) && u.status !== "Invited" && <MenuItem danger={u.status === "Active"} icon={u.status === "Active" ? <UserX className="h-4 w-4" /> : <UserCheck className="h-4 w-4" />} onClick={() => { close(); setToggle(u); }}>{u.status === "Active" ? "Deactivate" : "Activate"}</MenuItem>}
               </>
             )}
           </Dropdown>
         </div>
       );
     } },
-  ], [me.id, org.id, state.live]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [me.id, org.id, org.departments, myRole, activeAdministrators, state.live, actions, reset, toast]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-6">
@@ -129,7 +139,7 @@ function Users_() {
           <Field label="First name" htmlFor="u-first" error={errors.firstName?.message} required><Input id="u-first" readOnly={state.live && modal?.mode === "edit"} invalid={!!errors.firstName} {...register("firstName")} /></Field>
           <Field label="Last name" htmlFor="u-last" error={errors.lastName?.message} required><Input id="u-last" readOnly={state.live && modal?.mode === "edit"} invalid={!!errors.lastName} {...register("lastName")} /></Field>
           <Field label="Email" htmlFor="u-email" error={errors.email?.message} required className="sm:col-span-2"><Input id="u-email" type="email" readOnly={modal?.mode === "edit"} invalid={!!errors.email} {...register("email")} /></Field>
-          <Field label="Role" htmlFor="u-role" required><Select id="u-role" {...register("role")}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
+          <Field label="Role" htmlFor="u-role" required><Select id="u-role" {...register("role")}>{(modal?.user && isLastAdministrator(modal.user) ? [modal.user.role] : assignableRoles).map((r) => <option key={r}>{r}</option>)}</Select></Field>
           <Field label="Department" htmlFor="u-dept" error={errors.department?.message} required>
             <Select id="u-dept" invalid={!!errors.department} {...register("department")}>
               {modal?.user && !org.departments.includes(modal.user.department) && <option>{modal.user.department}</option>}

@@ -148,6 +148,7 @@ function createActions(set: SetState, get: () => AppState) {
   const setAsset = (d: OrgData, id: string, fn: (a: Asset) => Asset): OrgData => ({ ...d, assets: d.assets.map((a) => (a.id === id ? fn(a) : a)) });
 
   let latestActivityRequest = 0;
+  let switchingWorkspace = false;
   let latestNotificationRequest = 0;
   let notificationWrites: Promise<void> = Promise.resolve();
   let pendingNotificationWrites = 0;
@@ -277,7 +278,18 @@ function createActions(set: SetState, get: () => AppState) {
       await loadAccount("/onboarding/complete", cfg);
     },
     async switchOrg(orgId: string) {
-      if (get().live) { await loadAccount("/auth/switch-organization", { orgId }); return; }
+      if (get().live) {
+        if (switchingWorkspace) throw new Error("A workspace switch is already in progress.");
+        const active = session();
+        switchingWorkspace = true;
+        try {
+          const snapshot = await accountApi<AccountWorkspace>("/auth/switch-organization", { orgId });
+          const current = get().session;
+          if (current?.userId !== active.userId || current.signedInAt !== active.signedInAt) return;
+          set(state => applyAccount(state, snapshot));
+        } finally { switchingWorkspace = false; }
+        return;
+      }
       set((s) => (s.session ? { ...s, session: { ...s.session, orgId } } : s));
     },
     setFiscalYear(fy: number) {
@@ -842,7 +854,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     </main>
   );
   if (!value) return null;
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return <AppContext.Provider key={JSON.stringify([value.user.id, value.org.id, value.role])} value={value}>{children}</AppContext.Provider>;
 }
 
 export function useApp() {
