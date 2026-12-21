@@ -20,7 +20,7 @@ import { CATEGORIES } from "@/lib/analytics";
 type Tab = "all" | "active" | "review" | "fully" | "disposed";
 const COLS = [
   { id: "category", label: "Category" }, { id: "department", label: "Department" }, { id: "acquisitionDate", label: "Acquisition Date" },
-  { id: "acquisitionCost", label: "Acquisition Cost" }, { id: "accumulated", label: "Accumulated Depreciation" }, { id: "nbv", label: "Net Book Value" },
+  { id: "acquisitionCost", label: "Acquisition Cost" }, { id: "capitalizedCost", label: "Capitalized Cost" }, { id: "accumulated", label: "Accumulated Depreciation" }, { id: "nbv", label: "Net Book Value" },
   { id: "method", label: "Depreciation Method" }, { id: "location", label: "Location" }, { id: "fundingSource", label: "Funding Source" },
 ];
 
@@ -70,8 +70,8 @@ export function AssetRegisterPage() {
 
   const exportRows = (list: AssetRow[], label: string) => {
     downloadCSV(`AssetLink_${label}_${org.shortName}_${r.asOf}.csv`,
-      ["Asset ID", "Asset Name", "Category", "Department", "Location", "Acquisition Date", "In-Service Date", "Acquisition Cost", "Additional Costs", "Salvage Value", "Useful Life (yrs)", "Method", "Accumulated Depreciation", "Net Book Value", "Status", "Funding Source", "Grant ID"],
-      list.map((a) => [a.id, a.name, a.category, a.department, a.location, a.acquisitionDate, a.inServiceDate, a.acquisitionCost, a.additionalCosts, a.salvageValue, a.usefulLifeYears ?? "", a.method, a.accumulated.toFixed(2), a.nbv.toFixed(2), a.fully && a.status === "Active" ? "Fully Depreciated" : a.status, a.fundingSource, a.grantId ?? ""]));
+      ["Asset ID", "Asset Name", "Category", "Department", "Location", "Acquisition Date", "In-Service Date", "Acquisition Cost", "Capitalized Cost", "Additional Costs", "Salvage Value", "Useful Life (yrs)", "Method", "Accumulated Depreciation", "Net Book Value", "Status", "Funding Source", "Grant ID"],
+      list.map((a) => [a.id, a.name, a.category, a.department, a.location, a.acquisitionDate, a.inServiceDate, a.acquisitionCost, a.acquisitionCost + a.additionalCosts, a.additionalCosts, a.salvageValue, a.usefulLifeYears ?? "", a.method, a.accumulated.toFixed(2), a.nbv.toFixed(2), a.fully && a.status === "Active" ? "Fully Depreciated" : a.status, a.fundingSource, a.grantId ?? ""]));
     actions.logExport("Asset", `Exported ${list.length} asset records (CSV) as of ${fmtDate(r.asOf)}`);
     toast.success("CSV exported", `${list.length} records as of ${fmtDate(r.asOf)}.`);
   };
@@ -83,6 +83,7 @@ export function AssetRegisterPage() {
     { accessorKey: "department", header: "Department" },
     { accessorKey: "acquisitionDate", header: "Acquisition Date", cell: (c) => fmtDate(c.getValue() as string) },
     { accessorKey: "acquisitionCost", header: "Acquisition Cost", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
+    { id: "capitalizedCost", accessorFn: (a) => a.acquisitionCost + a.additionalCosts, header: "Capitalized Cost", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number) },
     { accessorKey: "accumulated", header: "Accumulated Depreciation", meta: { align: "right" }, cell: (c) => fmtUSD(c.getValue() as number, true) },
     { accessorKey: "nbv", header: "Net Book Value", meta: { align: "right" }, cell: (c) => <span className="font-medium text-ink-900">{fmtUSD(c.getValue() as number, true)}</span> },
     { accessorKey: "method", header: "Method" },
@@ -188,7 +189,8 @@ export function AssetRegisterPage() {
           footer={filtered.length > 0 ? (
             <tfoot><tr className={cn("bg-canvas/60 font-semibold")}>
               <td className="td" colSpan={1 + 2 + (["category", "department", "acquisitionDate"].filter((k) => visible[k] !== false).length)}>Totals ({filtered.length} assets)</td>
-              {visible.acquisitionCost !== false && <td className="td text-right tabular text-ink-900">{fmtUSD(filtered.reduce((s, a) => s + a.acquisitionCost + a.additionalCosts, 0))}</td>}
+              {visible.acquisitionCost !== false && <td className="td text-right tabular text-ink-900">{fmtUSD(filtered.reduce((s, a) => s + a.acquisitionCost, 0))}</td>}
+              {visible.capitalizedCost !== false && <td className="td text-right tabular text-ink-900">{fmtUSD(filtered.reduce((s, a) => s + a.acquisitionCost + a.additionalCosts, 0))}</td>}
               {visible.accumulated !== false && <td className="td text-right tabular text-ink-900">{fmtUSD(filtered.reduce((s, a) => s + a.accumulated, 0))}</td>}
               {visible.nbv !== false && <td className="td text-right tabular text-ink-900">{fmtUSD(filtered.reduce((s, a) => s + a.nbv, 0))}</td>}
               <td className="td" colSpan={2 + ["method", "location", "fundingSource"].filter((k) => visible[k] !== false).length} />

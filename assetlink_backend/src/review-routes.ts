@@ -156,7 +156,11 @@ reviewRouter.post("/reports/history", parse, scoped(async (db, scope, req, res) 
   await runWrite(db, async session => {
     await lockFinancialSettings(db, scope.org, session);
     await reports(db).insertOne(row, { session });
-    await events(db).insertOne(event(scope, { action: "Generated", recordType: "Report", recordId: row._id.toHexString(), description: "Generated " + title + " (FY " + fiscalYear + " " + period + ")" }), { session });
+    const fiscalYearLabel = `FY ${fiscalYear}`;
+    const reportTitle = new RegExp(`\\b${fiscalYearLabel.replace(" ", "\\s+")}\\b`, "i").test(title)
+      ? title
+      : `${title} (${fiscalYearLabel})`;
+    await events(db).insertOne(event(scope, { action: "Generated", recordType: "Report", recordId: row._id.toHexString(), description: `Generated ${reportTitle}${period === "FY" ? "" : ` (${period})`}` }), { session });
   });
   res.status(201).json(publicReport(row));
 }, "member"));
