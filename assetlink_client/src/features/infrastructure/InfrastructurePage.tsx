@@ -29,14 +29,15 @@ export function InfrastructurePage() {
   const rows = useAssetRows(r.asOf);
   const router = useRouter();
   const toast = useToast();
-  const [type, setType] = useState<InfraType | "">("");
+  const [type, setType] = useState<InfraType | "Uncategorized" | "">("");
   const today = todayISO();
 
   const infra = useMemo<Row[]>(() => rows.filter((a) => a.category === "Infrastructure" && onBooks(a, r.asOf)).map((a) => {
     const s = infraStatus(a, data.assessments, today);
     return { ...a, score: s.latest?.score, lastDate: s.latest?.date, review: s.review, nextDue: s.nextDue };
   }), [rows, data.assessments, r.asOf, today]);
-  const shown = infra.filter((a) => !type || a.infraType === type);
+  const isUncategorized = (a: Row) => !a.infraType || !TYPES.some(({ t }) => t === a.infraType);
+  const shown = infra.filter((a) => !type || (type === "Uncategorized" ? isUncategorized(a) : a.infraType === type));
   const modified = infra.filter((a) => a.method === "Modified Approach");
   const due = modified.filter((a) => { const s = infraStatus(a, data.assessments, today); return s.overdue || s.dueSoon || !s.latest; });
   const latestSpend = modified.reduce((s, a) => s + (infraStatus(a, data.assessments, today).latest?.preservationSpend ?? 0), 0);
@@ -83,6 +84,7 @@ export function InfrastructurePage() {
             <Icon className="h-3.5 w-3.5" aria-hidden /> {t} ({infra.filter((a) => a.infraType === t).length})
           </button>
         ))}
+        <button onClick={() => setType("Uncategorized")} aria-pressed={type === "Uncategorized"} className={cn("rounded-full border px-3.5 py-1.5 text-[13px] font-medium", type === "Uncategorized" ? "border-brand-300 bg-brand-50 text-brand-700" : "border-line bg-surface text-ink-700 hover:border-line-strong")}>Uncategorized ({infra.filter(isUncategorized).length})</button>
       </div>
 
       <Card>
